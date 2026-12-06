@@ -64,6 +64,36 @@ class InstallTests(unittest.TestCase):
         finally:
             sys.executable = old_exe
 
+    def test_locked_old_exe_does_not_block_update(self):
+        d = tempfile.mkdtemp()
+        exe = os.path.join(d, "MSFSViewTuner.exe")
+        open(exe, "wb").write(b"v2")
+        open(exe + ".old", "wb").write(b"v1 still running")
+        new = b"v3"
+        rel = {"tag": "v9.0.0", "assets": {"MSFSViewTuner.exe": {"id": 1}, "MSFSViewTuner.exe.sha256": {"id": 2}}}
+        base = f"{updater.API}/repos/{updater.REPO}/releases/assets/"
+        u = FakeUpdater({base + "1": new, base + "2": hashlib.sha256(new).hexdigest().encode()})
+        real_remove = os.remove
+
+        def locked(p):
+            if p.endswith(".old"):
+                raise PermissionError(5, "Access is denied", p)
+            real_remove(p)
+        old_exe = sys.executable
+        try:
+            sys.executable = exe
+            updater.os.remove = locked
+            u._install_exe(rel, None)
+        finally:
+            updater.os.remove = real_remove
+            sys.executable = old_exe
+        self.assertEqual(open(exe, "rb").read(), b"v3")
+        self.assertEqual(open(exe + ".old", "rb").read(), b"v1 still running")   # untouched
+        moved = [f for f in os.listdir(d) if f.startswith("MSFSViewTuner.exe.old-")]
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(updater.cleanup_old_exe(exe), 2)                       # both go once unlocked
+        self.assertEqual(sorted(os.listdir(d)), ["MSFSViewTuner.exe"])
+
     def test_source_zip(self):
         root = tempfile.mkdtemp()
         os.makedirs(os.path.join(root, "msfs_view_tuner"))

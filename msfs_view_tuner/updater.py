@@ -12,6 +12,7 @@ access in settings.json -> "update": {"token": "..."}. Public repo: no token.
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import io
 import json
@@ -21,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -116,11 +118,14 @@ class Updater:
         if got != want:
             raise UpdateError("Downloaded file failed its checksum - update cancelled.")
         exe = sys.executable
-        new, old = exe + ".new", exe + ".old"
+        new = exe + ".new"
         with open(new, "wb") as f:
             f.write(data)
+        cleanup_old_exe()
+        old = exe + ".old"
         if os.path.exists(old):
-            os.remove(old)
+            # still locked: an older copy is running from it. Leave it and use a fresh name.
+            old = f"{exe}.old-{int(time.time())}"
         os.replace(exe, old)          # Windows lets a running exe be renamed, not overwritten
         try:
             os.replace(new, exe)
@@ -167,13 +172,19 @@ class Updater:
         return f"Updated to {rel['tag']}"
 
 
-def cleanup_old_exe():
-    """Remove the previous exe left behind by an update."""
-    if frozen():
+def cleanup_old_exe(exe=None):
+    """Remove previous exes left behind by updates. Any still in use are skipped and retried next time."""
+    exe = exe or (sys.executable if frozen() else None)
+    if not exe:
+        return 0
+    removed = 0
+    for p in glob.glob(glob.escape(exe) + ".old*"):
         try:
-            os.remove(sys.executable + ".old")
+            os.remove(p)
+            removed += 1
         except OSError:
             pass
+    return removed
 
 
 # Variables a PyInstaller one-file exe sets for itself. A child started with them still set thinks it

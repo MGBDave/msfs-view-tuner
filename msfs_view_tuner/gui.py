@@ -290,6 +290,7 @@ class App:
         self.update_msg = None   # set by the update thread, shown by _tick
         self.pending_restart = False
         updater.cleanup_old_exe()
+        self.root.after(30000, updater.cleanup_old_exe)  # again once an old copy has had time to exit
         if self.settings["update"].get("mode", "auto") != "off":
             self.root.after(3000, lambda: self.check_updates(manual=False))
         self.root.after(100, self._tick)
@@ -1343,6 +1344,10 @@ class App:
     def _restart(self):
         self.on_close()
         updater.restart()
+        # make sure this old copy is really gone so it can't keep the old exe locked
+        import logging
+        logging.shutdown()
+        os._exit(0)
 
     # ------------------------------------------------------------------ actions
     def _elevate(self):
