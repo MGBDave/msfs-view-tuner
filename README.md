@@ -1,0 +1,77 @@
+# MSFS View Tuner
+
+Adjust MSFS Multi Window render views **live, while sitting in the aircraft**, instead of guessing values in the settings menu (where the scenery goes grey and, since Sim Update 6, the rotation fields often lock).
+
+Built for wrap-around multi-monitor cockpits: you nudge the side views with hotkeys, a tablet or the desktop window and watch the seams line up in real time.
+
+## What it does
+
+- **Live offsets.** Shows every extra render window from `UserCfg.opt` (`WindowCustom0` = "Window 1" in the sim) and changes its vertical, lateral and roll offsets in the running sim. The view moves on the next frame.
+- **Global hotkeys** that work while the sim has focus. Hold a key to sweep smoothly.
+- **On-screen readout.** A small display on the monitor being adjusted shows the window, axis and value. It never takes focus from the sim.
+- **Alignment lines.** Click-through reference lines drawn across every monitor (horizontal lines, centre marks, edge marks) for checking that the horizon and runway edges run straight across bezels.
+- **Tablet/phone remote.** A web page with big buttons, so you can tune from the seat with no keyboard. Turn on "Allow other devices on my network" in *Hotkeys & remote*.
+- **Mirror.** Copies one side's settings to the opposite window, with lateral and roll negated.
+- **Presets.** Saves and recalls whole layouts, for example per aircraft or per seat position.
+- **Geometry helper.** Works out starting values from screen widths, eye distance and wrap angle.
+- **Window placement.** Snaps a sim render window exactly onto a monitor (borderless) or nudges it by pixels.
+
+## Default hotkeys (NumLock on)
+
+| Keys | Action |
+|---|---|
+| Ctrl+Alt+Num4 / Num6 | Lateral − / + (turn view left/right) |
+| Ctrl+Alt+Num8 / Num2 | Vertical + / − |
+| Ctrl+Alt+Num7 / Num9 | Roll − / + |
+| Ctrl+Alt+Num5 | Select next render window |
+| Ctrl+Alt+Num+ / Num− | Bigger / smaller step (0.01° … 5°) |
+| Ctrl+Alt+Num0 | Alignment lines on/off |
+| Ctrl+Alt+Num* | Mirror selected window to the other side |
+| Ctrl+Alt+Num. | Revert selected window |
+
+Change them in `%APPDATA%\MSFSViewTuner\settings.json`, then restart the tool. Anything that sends keystrokes (StreamDeck, MobiFlight, a button box) can trigger them.
+
+## Install and run
+
+1. Install Python 3.10 or newer from python.org (tick "Add to PATH"). No extra packages are needed.
+2. Download `MSFSViewTuner.exe` from the latest GitHub release, or run from source with `run.bat`. `build.bat` builds the exe locally. The exe asks for administrator rights at start.
+3. Run it **as administrator**, because writing into the sim's memory needs it. If it isn't elevated, the tool shows a "Restart as administrator" button.
+
+## Updates
+
+The tool checks GitHub for a newer release a few seconds after it starts. By default it installs the update and restarts itself. You can change this to "Just tell me" or "Don't check" under *Hotkeys & remote → Updates*, where there is also a *Check now* button.
+
+- **exe:** downloads the new `MSFSViewTuner.exe`, checks its SHA-256, swaps it in place and restarts.
+- **From source:** a git clone gets `git pull`; a plain unzipped folder gets the release's source unpacked over it.
+- **Private repo:** the updater needs a fine-grained GitHub token with read-only *Contents* access to this repo. Put it in `%APPDATA%\MSFSViewTuner\settings.json` under `"update": {"token": "github_pat_..."}`. If the repo is public, no token is needed.
+
+**Making a release:** no manual version bump is needed. Push a tag such as `v0.2.0`, and the *Release* workflow runs the tests, stamps the version, builds the exe and publishes the release that the updater looks for.
+
+## Typical session
+
+1. In the sim, add your render windows once (Options → General → Advanced Options → Multi Window → *Add new render window*) and put each one on its monitor. Open and close that panel so the sim saves them to `UserCfg.opt`.
+2. Start the tool. It finds `UserCfg.opt` (MSFS 2024 Store/Steam, MSFS 2020 Store/Steam) and attaches to the running sim automatically. Each window should show **LIVE**.
+3. Load a flight, sit in the seat, press Ctrl+Alt+Num0 for the alignment lines, then nudge with the hotkeys or the tablet.
+4. When it looks right, save a preset. The sim writes the live values to `UserCfg.opt` itself when it exits. To bake them in straight away, open and close Advanced Options → Multi Window once.
+
+*Save to UserCfg.opt* in the tool only works while the sim is closed, because the running sim would overwrite the file. It makes a timestamped backup first.
+
+## How it works
+
+Since Sim Update 6, the sim keeps each render window's rotation offset as three 32-bit floats (vertical, lateral, roll) and reads them every frame. The tool reads `WindowCustomN.PosX/PosY` and `CameraDegRotationAdd` from `UserCfg.opt`, searches the sim executable's writable memory for that PosX/PosY pair followed by a matching triple, then writes new values there. Before every write it checks that the address still holds plausible angles, and it drops the link instead of writing to memory that has moved. Found locations are cached per sim build, so later starts link instantly. **Deep scan** searches all of the sim's memory if the normal search finds nothing (slow).
+
+Credit: the memory layout follows the approach documented by fanyqe/msfs-multiwindow-fix (MIT). This is an independent implementation.
+
+## Limits and caveats
+
+- The tool can only change what the sim exposes per window: the three rotation offsets. It can't set field of view per window (the sim's zoom sets that for all windows) or add lens shift.
+- It depends on the sim's internal layout. A future sim update could move things. If windows stop showing LIVE, try Deep scan. If that fails too, the layout has changed.
+- If a window sits at PosX 0 / PosY 0, the search falls back to matching the offset values alone. Give that window non-zero offsets first.
+- Alignment lines and the readout need the sim in borderless or windowed mode. Exclusive full screen hides overlays.
+- MSFS 2024 is the main target. MSFS 2020 paths and process names are included but untested.
+
+## Files
+
+`%APPDATA%\MSFSViewTuner\` holds `settings.json` (hotkeys, remote, overlay), `presets.json`, `session.json` (last live values) and `cache.json` (found memory locations per sim build).
+
+Tests: `python -m unittest discover -s tests` (runs on any OS, with a simulated sim).

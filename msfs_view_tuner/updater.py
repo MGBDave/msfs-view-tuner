@@ -1,0 +1,185 @@
+"""Self-update from GitHub Releases.
+
+The release workflow attaches MSFSViewTuner.exe and MSFSViewTuner.exe.sha256 to
+every vX.Y.Z tag. The app compares the latest release tag with its own
+version, downloads the exe, checks the SHA-256, swaps the files and restarts.
+
+Running from source instead of the exe: a git checkout is updated with
+`git pull`; a plain folder gets the release's source zip unpacked over it.
+
+Private repo: put a fine-grained GitHub token with read-only "Contents"
+access in settings.json -> "update": {"token": "..."}. Public repo: no token.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+
+from . import __version__
+
+REPO = "MGBDave/msfs-view-tuner"
+EXE_ASSET = "MSFSViewTuner.exe"
+API = "https://api.github.com"
+
+
+def parse_version(v: str) -> tuple:
+    m = re.match(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", (v or "").strip())
+    if not m:
+        return (0, 0, 0)
+    return tuple(int(x or 0) for x in m.groups())
+
+
+def is_newer(remote: str, local: str = __version__) -> bool:
+    return parse_version(remote) > parse_version(local)
+
+
+def frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def source_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class UpdateError(Exception):
+    pass
+
+
+class Updater:
+    def __init__(self, repo: str = REPO, token: str | None = None, timeout: float = 15):
+        self.repo, self.token, self.timeout = repo, (token or "").strip() or None, timeout
+
+    # ------------------------------------------------------------------ http
+    def _req(self, url, accept="application/vnd.github+json"):
+        r = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "MSFSViewTuner/" + __version__})
+        if self.token and url.startswith(API):
+            # unredirected: the asset download redirects to a signed storage URL that rejects extra auth
+            r.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        return r
+
+    def _get(self, url, accept="application/vnd.github+json") -> bytes:
+        try:
+            with urllib.request.urlopen(self._req(url, accept), timeout=self.timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise UpdateError("No release found (if the repo is private, add a GitHub token in settings.json "
+                                  "under \"update\" → \"token\").") from e
+            if e.code in (401, 403):
+                raise UpdateError(f"GitHub refused the request ({e.code}). Check the update token.") from e
+            raise UpdateError(f"GitHub error {e.code}") from e
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise UpdateError(f"Could not reach GitHub: {e}") from e
+
+    # ------------------------------------------------------------------ check
+    def latest(self) -> dict:
+        rel = json.loads(self._get(f"{API}/repos/{self.repo}/releases/latest"))
+        assets = {a["name"]: a for a in rel.get("assets", [])}
+        return {"tag": rel.get("tag_name", ""), "name": rel.get("name") or rel.get("tag_name", ""),
+                "notes": rel.get("body") or "", "assets": assets, "zipball": rel.get("zipball_url"),
+                "url": rel.get("html_url")}
+
+    def check(self):
+        """Return the latest release dict if it is newer than this build, else None."""
+        rel = self.latest()
+        return rel if is_newer(rel["tag"]) else None
+
+    # ------------------------------------------------------------------ install
+    def _asset(self, rel, name) -> bytes:
+        a = rel["assets"].get(name)
+        if not a:
+            raise UpdateError(f"Release {rel['tag']} has no {name}.")
+        return self._get(f"{API}/repos/{self.repo}/releases/assets/{a['id']}", accept="application/octet-stream")
+
+    def install(self, rel, progress=None) -> str:
+        """Install `rel`. Returns a message; the caller restarts the app."""
+        if frozen():
+            return self._install_exe(rel, progress)
+        return self._install_source(rel, progress)
+
+    def _install_exe(self, rel, progress):
+        if progress:
+            progress("Downloading " + rel["tag"])
+        data = self._asset(rel, EXE_ASSET)
+        want = self._asset(rel, EXE_ASSET + ".sha256").decode("ascii", "replace").split()[0].lower()
+        got = hashlib.sha256(data).hexdigest()
+        if got != want:
+            raise UpdateError("Downloaded file failed its checksum - update cancelled.")
+        exe = sys.executable
+        new, old = exe + ".new", exe + ".old"
+        with open(new, "wb") as f:
+            f.write(data)
+        if os.path.exists(old):
+            os.remove(old)
+        os.replace(exe, old)          # Windows lets a running exe be renamed, not overwritten
+        try:
+            os.replace(new, exe)
+        except OSError:
+            os.replace(old, exe)      # put the working one back
+            raise
+        return f"Updated to {rel['tag']}"
+
+    def _install_source(self, rel, progress):
+        root = source_root()
+        if os.path.isdir(os.path.join(root, ".git")):
+            if progress:
+                progress("git pull")
+            r = subprocess.run(["git", "-C", root, "pull", "--ff-only"], capture_output=True, text=True)
+            if r.returncode:
+                raise UpdateError("git pull failed: " + (r.stderr or r.stdout).strip()[:300])
+            return f"Updated to {rel['tag']} (git pull)"
+        if progress:
+            progress("Downloading source " + rel["tag"])
+        data = self._get(rel["zipball"], accept="application/vnd.github+json")
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            names = z.namelist()
+            prefix = names[0].split("/")[0] + "/" if names else ""
+            tmp = tempfile.mkdtemp(prefix="mvt-update-")
+            for n in names:
+                rel_path = n[len(prefix):]
+                if not rel_path or rel_path.endswith("/"):
+                    continue
+                dest = os.path.normpath(os.path.join(tmp, rel_path))
+                if not dest.startswith(tmp + os.sep):
+                    raise UpdateError("Unsafe path in update archive.")
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with z.open(n) as src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out)
+        if not os.path.isfile(os.path.join(tmp, "msfs_view_tuner", "__init__.py")):
+            raise UpdateError("Update archive doesn't look like MSFS View Tuner.")
+        for dirpath, _, files in os.walk(tmp):
+            for fn in files:
+                src = os.path.join(dirpath, fn)
+                dest = os.path.join(root, os.path.relpath(src, tmp))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copy2(src, dest)
+        shutil.rmtree(tmp, ignore_errors=True)
+        return f"Updated to {rel['tag']}"
+
+
+def cleanup_old_exe():
+    """Remove the previous exe left behind by an update."""
+    if frozen():
+        try:
+            os.remove(sys.executable + ".old")
+        except OSError:
+            pass
+
+
+def restart():
+    """Start a fresh copy of the app (same elevation) and let the caller exit."""
+    args = [a for a in sys.argv[1:] if a != "--after-update"] + ["--after-update"]
+    if frozen():
+        subprocess.Popen([sys.executable] + args, close_fds=True)
+    else:
+        subprocess.Popen([sys.executable, "-m", "msfs_view_tuner"] + args, cwd=source_root(), close_fds=True)
