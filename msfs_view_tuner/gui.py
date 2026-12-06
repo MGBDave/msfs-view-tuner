@@ -266,8 +266,10 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.dome_dirty = True
-        self.dome_ctl = DomeController(self.settings["dome"], on_change=lambda: setattr(self, "dome_dirty", True))
-        self.dome_ctl.start()
+        from .simconnect import setup_log
+        self.dome_log = os.path.join(self.tuner.ddir, "dome.log")
+        setup_log(self.dome_log)
+        self._start_dome()
         self.seen_dome_req = 0
         self.osd = OSD(root)
         self.overlay = Overlay(root, self.settings)
@@ -846,10 +848,15 @@ class App:
         c.pack(fill="x", pady=4)
         self.dm_conn = ttk.Label(c, wraplength=760, justify="left")
         self.dm_conn.pack(anchor="w")
-        tip(ttk.Button(c, text="Find SimConnect.dll...", command=self._dome_pick_dll),
+        bb = ttk.Frame(c)
+        bb.pack(anchor="w", pady=(6, 0))
+        tip(ttk.Button(bb, text="Open log", command=self._open_dome_log),
+            "Opens dome.log: every step of talking to the sim (connection, camera position, create requests and "
+            "any errors the sim reports). Send it over if the dome doesn't appear.").pack(side="left", padx=(0, 6))
+        tip(ttk.Button(bb, text="Find SimConnect.dll...", command=self._dome_pick_dll),
             "The tool uses the SimConnect.dll already on your PC (MSFS 2024 SDK, MobiFlight, ...). Pick one by "
             "hand if it wasn't found, or to use the MSFS 2024 SDK copy, which adds exact camera placement. "
-            "Takes effect after restarting the tool.").pack(anchor="w", pady=(6, 0))
+            "Takes effect after restarting the tool.").pack(side="left")
 
         # step 3: show and adjust
         s3 = ttk.LabelFrame(f, text="3. Show and adjust", padding=8)
@@ -917,6 +924,16 @@ class App:
             "crossing should sit on the centre mark - if it doesn't, use the fine position. Then look at the "
             "seams: a line that kinks or steps at a seam means that side view's lateral (step left/right), "
             "vertical (step up/down) or roll (tilted lines) needs adjusting on the Views tab.")).pack(anchor="w", pady=10)
+
+    def _start_dome(self):
+        self.dome_ctl = DomeController(self.settings["dome"], on_change=lambda: setattr(self, "dome_dirty", True))
+        self.dome_ctl.start()
+
+    def _open_dome_log(self):
+        if os.path.isfile(self.dome_log) and hasattr(os, "startfile"):
+            os.startfile(self.dome_log)
+        else:
+            messagebox.showinfo("Calibration dome", f"No log yet. It will be written to:\n{self.dome_log}")
 
     def _guess_community(self):
         try:
@@ -995,7 +1012,13 @@ class App:
             lines.append(f"Cockpit camera field of view reported by the sim: {c.fov:.1f}°")
         self.dm_conn.config(text="\n".join(lines))
         self.dm_btn.config(text="Hide dome" if c.visible else "Show dome")
-        self.dm_state.config(text=("Visible - centred on the " + c.source) if c.visible else "Hidden")
+        if c.visible:
+            state = "Visible - centred on the " + c.source
+        elif c.pending_since is not None:
+            state = "Asking the sim to create the dome…"
+        else:
+            state = "Hidden"
+        self.dm_state.config(text=state)
         for k, v in self._dome_offsets().items():
             if k in self.dm_off_lbl:
                 self.dm_off_lbl[k].config(text=f"{v:+.2f} m")
@@ -1230,6 +1253,13 @@ class App:
             if t.dome_requests != self.seen_dome_req:
                 self.seen_dome_req = t.dome_requests
                 self.dome_ctl.toggle()
+                self.dome_dirty = True
+            self.dome_ctl.check_pending()
+            if not self.dome_ctl.is_alive() and self.dome_ctl.status != "SimConnect needs Windows" \
+                    and not self.dome_ctl.status.startswith("SimConnect.dll not found"):
+                old = self.dome_ctl.status
+                self._start_dome()
+                self.dome_ctl.status = f"Restarted the dome connection after: {old}"
             if self.dome_dirty:
                 self.dome_dirty = False
                 self._refresh_dome()

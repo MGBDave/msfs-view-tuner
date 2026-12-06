@@ -8,6 +8,7 @@ centred on the aircraft position plus offsets you can adjust.
 from __future__ import annotations
 
 import glob
+import logging
 import math
 import os
 import queue
@@ -17,6 +18,30 @@ import threading
 import time
 
 IS_WINDOWS = sys.platform == "win32"
+log = logging.getLogger("mvt.dome")
+
+EXCEPTION_NAMES = {
+    0: "NONE", 1: "ERROR", 2: "SIZE_MISMATCH", 3: "UNRECOGNIZED_ID", 4: "UNOPENED", 5: "VERSION_MISMATCH",
+    7: "NAME_UNRECOGNIZED", 11: "TOO_MANY_OBJECTS", 12: "TOO_MANY_REQUESTS", 18: "INVALID_DATA_TYPE",
+    19: "INVALID_DATA_SIZE", 20: "DATA_ERROR", 21: "INVALID_ARRAY", 22: "CREATE_OBJECT_FAILED",
+    24: "OPERATION_INVALID_FOR_OBJECT_TYPE", 25: "ILLEGAL_OPERATION", 27: "INVALID_ENUM",
+    28: "DEFINITION_ERROR", 31: "OUT_OF_BOUNDS", 33: "OBJECT_OUTSIDE_REALITY_BUBBLE",
+    34: "OBJECT_CONTAINER", 35: "OBJECT_AI",
+}
+
+
+def setup_log(path):
+    """Write the dome connection's diagnostics to a small rotating log file."""
+    from logging.handlers import RotatingFileHandler
+    if any(isinstance(h, RotatingFileHandler) for h in log.handlers):
+        return
+    try:
+        h = RotatingFileHandler(path, maxBytes=300_000, backupCount=1, encoding="utf-8")
+    except OSError:
+        return
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.addHandler(h)
+    log.setLevel(logging.DEBUG)
 EARTH_R = 6378137.0
 FT = 0.3048
 
@@ -199,14 +224,20 @@ class SimConnect:
         return self.dll.SimConnect_SetDataOnSimObject(self.h, DEF_POSE, obj, 0, 0, len(buf), cbuf) == 0
 
     def spawn(self, title, pose, req=REQ_SPAWN):
-        ip = self.InitPos(pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], 0, 0)
-        return self.dll.SimConnect_AICreateSimulatedObject(self.h, title.encode(), ip, req) == 0
+        ip = self.InitPos(*(float(v) for v in pose[:6]), 0, 0)
+        hr = self.dll.SimConnect_AICreateSimulatedObject(self.h, title.encode(), ip, req)
+        log.info("AICreateSimulatedObject(%r, %s) -> hr=0x%08X", title, ", ".join(f"{v:.6f}" for v in pose), hr & 0xFFFFFFFF)
+        return hr == 0
 
     def remove(self, obj):
         return self.dll.SimConnect_AIRemoveObject(self.h, obj, REQ_REMOVE) == 0
 
     def camera_get(self):
-        return self.has_camera and self.dll.SimConnect_CameraGet(self.h, REF_WORLD) == 0
+        if not self.has_camera:
+            return False
+        hr = self.dll.SimConnect_CameraGet(self.h, REF_WORLD)
+        log.debug("CameraGet(WORLD) -> hr=0x%08X", hr & 0xFFFFFFFF)
+        return hr == 0
 
     def messages(self):
         """Yield (recv_id, payload_bytes) for every queued message."""
@@ -247,10 +278,16 @@ class DomeController(threading.Thread):
         self.respawn_mode = False
         self.cam_reply = None
         self.last_follow = 0.0
+        self.pending_since = None
+        self.last_exception = None
+        self.logged_pose = False
 
     # ---- called from the GUI / hotkeys / remote
     def command(self, name, *args):
+        log.info("command %s %s", name, args)
         self.cmds.put((name, args))
+        if name == "show":
+            self.pending_since = time.monotonic()
 
     def toggle(self):
         self.command("hide" if self.visible else "show")
@@ -289,21 +326,24 @@ class DomeController(threading.Thread):
             self._set("SimConnect.dll not found - install the MSFS 2024 SDK, or put SimConnect.dll next to "
                       "MSFSViewTuner.exe, or choose it with 'Find SimConnect.dll'")
             return
+        log.info("using %s (camera API: %s)", path, cam)
         self._set(dll_path=path, camera_api=cam)
         next_try = 0.0
         while not self.stop_flag.is_set():
-            if not self.connected and time.monotonic() >= next_try:
-                next_try = time.monotonic() + 5
-                self._connect(dll)
-            if self.connected:
-                try:
+            try:
+                if not self.connected and time.monotonic() >= next_try:
+                    next_try = time.monotonic() + 5
+                    self._connect(dll)
+                if self.connected:
                     self._pump()
                     self._commands()
                     self._follow()
-                except OSError as e:
-                    self._drop(f"Connection lost: {e}")
-            else:
-                self._drain_commands_offline()
+                else:
+                    self._drain_commands_offline()
+            except Exception as e:  # report it and reconnect rather than dying silently
+                log.exception("dome loop error")
+                self._drop(f"Dome error: {type(e).__name__}: {e} (details in dome.log)")
+                next_try = time.monotonic() + 2
             time.sleep(0.05)
         if self.connected:
             self._remove()
@@ -317,10 +357,12 @@ class DomeController(threading.Thread):
                 return
             sc.define_pose()
             sc.request_pose(REQ_USER_POSE, USER_OBJECT, PERIOD_SECOND)
+            log.info("connected")
             self.sc = sc
             self._set("Connected to the sim", connected=True, camera_api=sc.has_camera)
         except Exception as e:
-            self._set(f"SimConnect error: {e}")
+            log.exception("connect failed")
+            self._set(f"SimConnect error: {type(e).__name__}: {e}")
 
     def _drop(self, msg):
         try:
@@ -350,19 +392,36 @@ class DomeController(threading.Thread):
                 vals = struct.unpack_from("<6d", data, 28)
                 if req == REQ_USER_POSE:
                     self.pose = vals
+                    if not self.logged_pose:
+                        self.logged_pose = True
+                        log.info("aircraft pose %s", ", ".join(f"{v:.6f}" for v in vals))
                 elif req == REQ_DOME_POSE and self.placed:
                     self._check_placement(vals)
             elif rid == RECV_ASSIGNED_OBJECT_ID and len(data) >= 8:
                 req, obj = struct.unpack_from("<2I", data, 0)
+                log.info("assigned object id %s for request %s", obj, req)
                 if req == REQ_SPAWN:
                     self.obj = obj
+                    self.pending_since = None
                     self._set(visible=True)
                     self.sc.request_pose(REQ_DOME_POSE, obj, PERIOD_ONCE)
             elif rid in RECV_CAMERA_DATA_IDS and len(data) >= 84:
                 self.cam_reply = parse_camera(data)
+                log.debug("camera data %s", self.cam_reply)
             elif rid == RECV_EXCEPTION and len(data) >= 4:
                 code = struct.unpack_from("<I", data, 0)[0]
-                self._set(f"SimConnect reported exception {code}")
+                send_id, index = struct.unpack_from("<2I", data, 4) if len(data) >= 12 else (0, 0)
+                name = EXCEPTION_NAMES.get(code, str(code))
+                log.warning("SimConnect exception %s (%s) send_id=%s index=%s", code, name, send_id, index)
+                self.last_exception = name
+                if self.pending_since is not None and code in (22, 34, 35, 7):
+                    self.pending_since = None
+                    self._set(f"The sim couldn't create the dome ({name}). Check the package is in Community and "
+                              "the sim was restarted after installing it.")
+                else:
+                    self._set(f"SimConnect reported {name}")
+            elif rid not in (RECV_OPEN,):
+                log.debug("message id %s (%d bytes)", rid, len(data))
 
     def _commands(self):
         try:
@@ -378,7 +437,7 @@ class DomeController(threading.Thread):
         except queue.Empty:
             pass
 
-    def _target(self):
+    def _dome_target(self):
         """(pose tuple, source text) where the dome should be, or (None, reason)."""
         if not self.pose:
             self.sc.request_pose(REQ_USER_POSE, USER_OBJECT, PERIOD_ONCE)
@@ -415,8 +474,10 @@ class DomeController(threading.Thread):
         return (lat, lon, alt, pitch, bank, hdg), source
 
     def _place(self, force_spawn=False):
-        target, source = self._target()
+        target, source = self._dome_target()
+        log.info("target %s via %s", target, source)
         if target is None:
+            self.pending_since = None
             self._set(f"Can't place the dome: {source}")
             return
         if force_spawn or self.respawn_mode or self.obj is None:
@@ -424,8 +485,8 @@ class DomeController(threading.Thread):
                 self.sc.remove(self.obj)
                 self.obj = None
             if not self.sc.spawn(self._title(), target):
-                self._set("The sim refused to create the dome. Is the calibration dome package installed and "
-                          "was the sim restarted after installing it?")
+                self.pending_since = None
+                self._set("SimConnect refused the request to create the dome (see dome.log).")
                 return
         else:
             self.sc.set_pose(self.obj, target)
@@ -437,6 +498,7 @@ class DomeController(threading.Thread):
     def _check_placement(self, actual):
         target = self.placed
         d = distance_m(target[:3], actual[:3])
+        log.info("dome readback %s (%.2f m from target)", ", ".join(f"{v:.6f}" for v in actual), d)
         if d > 1.0:
             dz = (actual[2] - target[2]) * FT
             if abs(dz) > 1.0 and distance_m(target[:2] + (0.0,), actual[:2] + (0.0,)) < 1.0:
@@ -449,6 +511,14 @@ class DomeController(threading.Thread):
         else:
             self._set(clamped=False)
 
+    def check_pending(self):
+        """Called by the GUI: report a show request the sim never answered."""
+        if self.pending_since is not None and time.monotonic() - self.pending_since > 6:
+            self.pending_since = None
+            log.warning("no answer to the show request")
+            self._set("The sim didn't answer the request to create the dome. Check dome.log (Open log) - the "
+                      "package may not be loaded (restart the sim after installing).")
+
     def _follow(self):
         if self.obj is None or not self.s.get("follow", True) or not self.pose:
             return
@@ -456,7 +526,7 @@ class DomeController(threading.Thread):
         if now - self.last_follow < 1.0:
             return
         self.last_follow = now
-        target, _ = self._target()
+        target, _ = self._dome_target()
         if target and self.placed and (distance_m(target[:3], self.placed[:3]) > 0.3
                                        or abs(target[5] - self.placed[5]) > 0.2):
             self._place()
