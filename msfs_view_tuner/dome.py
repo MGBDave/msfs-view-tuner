@@ -28,6 +28,7 @@ from . import __version__
 PACKAGE_NAME = "mvt-calibration-dome"
 TITLE = "MVT Calibration Dome"
 TITLE_MIRRORED = "MVT Calibration Dome Mirrored"
+TITLE_MARKER = "MVT Test Marker"
 DEFAULT_RADIUS = 120.0  # metres: far enough that small eye-position errors barely matter
 
 # colours (linear RGB)
@@ -37,6 +38,7 @@ COLOURS = {
     "key": (0.10, 0.75, 1.00),     # 0°, ±30°, ±60°, ±90° ...
     "horizon": (1.00, 0.20, 0.90), # pitch 0
     "label": (1.00, 0.90, 0.20),
+    "marker": (1.00, 0.10, 0.60),
 }
 # line widths in degrees of arc
 WIDTHS = {"minor": 0.05, "major": 0.09, "key": 0.14, "horizon": 0.18}
@@ -104,6 +106,13 @@ class Mesh:
             n0 = _mul(_norm(_cross(t, p0)), width / 2)
             n1 = _mul(_norm(_cross(t, p1)), width / 2)
             self.quad(cls, _sub(p0, n0), _add(p0, n0), _add(p1, n1), _sub(p1, n1))
+
+    def box(self, cls, size):
+        """A solid cube centred on the origin (used by the test marker)."""
+        h = size / 2
+        c = [(x, y, z) for x in (-h, h) for y in (-h, h) for z in (-h, h)]
+        for a, b, cc, d in ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)):
+            self.quad(cls, c[a], c[b], c[cc], c[d])
 
     def counts(self):
         return {k: (len(v[0]), len(v[2]) // 3) for k, v in self.parts.items()}
@@ -205,10 +214,22 @@ def write_gltf(mesh: Mesh, folder: str, name: str):
         buffer_views.append({"buffer": 0, "byteOffset": off, "byteLength": len(data), "target": target})
         return len(buffer_views) - 1
 
-    for cls in ("minor", "major", "key", "horizon", "label"):
+    chunks = []
+    for cls in ("minor", "major", "key", "horizon", "label", "marker"):
         if cls not in mesh.parts:
             continue
         pos, nrm, idx = mesh.parts[cls]
+        # quads were added 4 vertices / 6 indices at a time: split on quad boundaries so every
+        # primitive stays under 65,536 vertices and can use 16-bit indices
+        per = 60000 // 4
+        nquads = len(pos) // 4
+        for q0 in range(0, nquads, per):
+            q1 = min(nquads, q0 + per)
+            v0 = q0 * 4
+            chunks.append((cls, pos[v0:q1 * 4], nrm[v0:q1 * 4], [i - v0 for i in idx[q0 * 6:q1 * 6]]))
+
+    material_of = {}
+    for cls, pos, nrm, idx in chunks:
         pv = add_view(b"".join(struct.pack("<3f", *p) for p in pos), 34962)
         mins = [min(p[i] for p in pos) for i in range(3)]
         maxs = [max(p[i] for p in pos) for i in range(3)]
@@ -218,18 +239,28 @@ def write_gltf(mesh: Mesh, folder: str, name: str):
         nv = add_view(b"".join(struct.pack("<3f", *n) for n in nrm), 34962)
         accessors.append({"bufferView": nv, "componentType": 5126, "count": len(nrm), "type": "VEC3"})
         na = len(accessors) - 1
-        iv = add_view(struct.pack(f"<{len(idx)}I", *idx), 34963)
-        accessors.append({"bufferView": iv, "componentType": 5125, "count": len(idx), "type": "SCALAR"})
+        # texture coordinates and tangents aren't used, but some loaders expect them on every vertex
+        uv = add_view(struct.pack(f"<{2 * len(pos)}f", *([0.0] * (2 * len(pos)))), 34962)
+        accessors.append({"bufferView": uv, "componentType": 5126, "count": len(pos), "type": "VEC2"})
+        ua = len(accessors) - 1
+        tv = add_view(struct.pack("<4f", 1.0, 0.0, 0.0, 1.0) * len(pos), 34962)
+        accessors.append({"bufferView": tv, "componentType": 5126, "count": len(pos), "type": "VEC4"})
+        ta = len(accessors) - 1
+        iv = add_view(struct.pack(f"<{len(idx)}H", *idx), 34963)
+        accessors.append({"bufferView": iv, "componentType": 5123, "count": len(idx), "type": "SCALAR"})
         ia = len(accessors) - 1
-        r, g, b = COLOURS[cls]
-        materials.append({
-            "name": f"mvt_{cls}",
-            "doubleSided": True,
-            "pbrMetallicRoughness": {"baseColorFactor": [r, g, b, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0},
-            "emissiveFactor": [r, g, b],
-        })
-        primitives.append({"attributes": {"POSITION": pa, "NORMAL": na}, "indices": ia,
-                           "material": len(materials) - 1, "mode": 4})
+        if cls not in material_of:
+            r, g, b = COLOURS[cls]
+            materials.append({
+                "name": f"mvt_{cls}",
+                "doubleSided": True,
+                "pbrMetallicRoughness": {"baseColorFactor": [r, g, b, 1.0], "metallicFactor": 0.0,
+                                         "roughnessFactor": 1.0},
+                "emissiveFactor": [r, g, b],
+            })
+            material_of[cls] = len(materials) - 1
+        primitives.append({"attributes": {"POSITION": pa, "NORMAL": na, "TEXCOORD_0": ua, "TANGENT": ta},
+                           "indices": ia, "material": material_of[cls], "mode": 4})
 
     bin_name = f"{name}.bin"
     gltf = {
@@ -273,7 +304,7 @@ def write_layout(pkg_dir):
     return len(entries)
 
 
-def _simobject(pkg_dir, folder, title, radius, mirror):
+def _simobject(pkg_dir, folder, title, radius, mirror, mesh=None):
     so = os.path.join(pkg_dir, "SimObjects", "Misc", folder)
     model = os.path.join(so, "model")
     os.makedirs(model, exist_ok=True)
@@ -289,7 +320,7 @@ def _simobject(pkg_dir, folder, title, radius, mirror):
                 f'<ModelInfo guid="{{{guid}}}" version="1.1">\n'
                 '  <LODS>\n    <LOD minSize="0" ModelFile="mvt_caldome.gltf"/>\n  </LODS>\n'
                 '</ModelInfo>\n')
-    mesh = build_mesh(radius, mirror=mirror)
+    mesh = mesh or build_mesh(radius, mirror=mirror)
     write_gltf(mesh, model, "mvt_caldome")
     return mesh
 
@@ -301,6 +332,9 @@ def build_package(out_dir, radius=DEFAULT_RADIUS):
     os.makedirs(out_dir)
     mesh = _simobject(out_dir, "MVT_CalDome", TITLE, radius, mirror=False)
     _simobject(out_dir, "MVT_CalDome_Mirrored", TITLE_MIRRORED, radius, mirror=True)
+    marker = Mesh()
+    marker.box("marker", 4.0)
+    _simobject(out_dir, "MVT_TestMarker", TITLE_MARKER, radius, mirror=False, mesh=marker)
     manifest = {
         "dependencies": [],
         "content_type": "MISC",

@@ -64,7 +64,12 @@ class WindowCfg:
 
     @property
     def resolution(self) -> str:
-        return self.raw.get("Resolution") or self.raw.get("FullScreenResolution", "?")
+        size = parse_size(self.raw.get("Resolution") or self.raw.get("FullScreenResolution", ""))
+        return f"{size[0]}x{size[1]}" if size else "?"
+
+    @property
+    def mode(self) -> str:
+        return describe_mode(self.raw)
 
     @property
     def active(self) -> bool:
@@ -87,6 +92,27 @@ class WindowCfg:
         while len(vals) < 3:
             vals.append(0.0)
         return tuple(vals)
+
+
+def parse_size(text):
+    """'3440 1440' or '3440x1440' -> (3440, 1440); None if unreadable."""
+    parts = re.split(r"[xX\s]+", (text or "").strip())
+    try:
+        w, h = int(float(parts[0])), int(float(parts[1]))
+        return (w, h) if w > 0 and h > 0 else None
+    except (ValueError, IndexError):
+        return None
+
+
+def describe_mode(raw: dict) -> str:
+    """How the sim shows a window. 'Windowed 1' wins; the borderless flag only matters in full screen."""
+    def on(k):
+        return str(raw.get(k, "")).strip() in ("1", "true", "True")
+    if "Windowed" not in raw and "FullscreenBorderless" not in raw:
+        return "-"
+    if on("Windowed"):
+        return "Windowed"
+    return "Borderless full screen" if on("FullscreenBorderless") else "Exclusive full screen"
 
 
 def expand(path_template: str) -> str:
@@ -154,6 +180,88 @@ def parse_main(text: str) -> dict:
 
 def load(path: str) -> list:
     return parse(read_text(path))
+
+
+WINDOW_KEYS = ("Monitor", "Windowed", "FullscreenBorderless", "WindowActive", "Resolution",
+               "FullScreenResolution", "PosX", "PosY", "CameraDegRotationAdd")
+
+
+def window_lines(idx, monitor, x, y, w, h, triple, borderless=True, indent="\t", nl="\r\n"):
+    vals = {"Monitor": str(monitor), "Windowed": "0" if borderless else "1",
+            "FullscreenBorderless": "1" if borderless else "0", "WindowActive": "1",
+            "Resolution": f"{w} {h}", "FullScreenResolution": f"{w} {h}", "PosX": str(x), "PosY": str(y),
+            "CameraDegRotationAdd": fmt_triple(triple)}
+    return [f"{indent}WindowCustom{idx}.{k} {vals[k]}{nl}" for k in WINDOW_KEYS]
+
+
+def free_slot(windows) -> int:
+    """Reuse the first slot the sim marked unused (WindowActive 0), else the next number."""
+    for w in windows:
+        if not w.active:
+            return w.idx
+    return max((w.idx for w in windows), default=-1) + 1
+
+
+def add_window(text, monitor, x, y, w, h, triple, borderless=True):
+    """Return (new_text, slot). Writes a complete WindowCustomN block in the {Video section."""
+    wins = parse(text)
+    slot = free_slot(wins)
+    lines = text.splitlines(keepends=True)
+    nl = "\r\n" if "\r\n" in text else "\n"
+    # drop any old lines of that slot, remember where the WindowCustom block ends
+    keep, last_custom, video_start, video_end = [], None, None, None
+    depth = 0
+    for line in lines:
+        s = line.strip()
+        m = _LINE.match(line.rstrip("\r\n"))
+        if m and int(m.group(1)) == slot:
+            continue
+        keep.append(line)
+        i = len(keep) - 1
+        if s.startswith("{"):
+            depth += 1
+            if s[1:].strip().lower() == "video" and depth == 1:
+                video_start = i
+        elif s.startswith("}"):
+            if depth == 1 and video_start is not None and video_end is None:
+                video_end = i
+            depth -= 1
+        if m and video_start is not None and video_end is None:
+            last_custom = i
+    if video_start is None or video_end is None:
+        raise ValueError("No {Video section found in UserCfg.opt")
+    indent = "\t"
+    sample = keep[last_custom] if last_custom is not None else (keep[video_start + 1] if video_start + 1 < len(keep) else "")
+    if sample.strip():
+        indent = sample[: len(sample) - len(sample.lstrip())]
+    at = (last_custom + 1) if last_custom is not None else video_end
+    block = window_lines(slot, monitor, x, y, w, h, triple, borderless, indent, nl)
+    return "".join(keep[:at] + block + keep[at:]), slot
+
+
+def set_active(text, idx, active: bool):
+    """Turn a window slot on or off the way the sim does (WindowActive 1/0)."""
+    pat = re.compile(rf"^(\s*WindowCustom{idx}\.WindowActive[ \t]+)\S+(.*)$")
+    out, found = [], False
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        m = pat.match(body)
+        if m:
+            body = m.group(1) + ("1" if active else "0") + m.group(2)
+            found = True
+        out.append(body + line[len(line.rstrip("\r\n")):])
+    if not found:
+        raise ValueError(f"WindowCustom{idx} has no WindowActive line")
+    return "".join(out)
+
+
+def write_text(path, text):
+    """Replace UserCfg.opt, keeping a timestamped backup. Returns the backup path."""
+    backup = f"{path}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
+    shutil.copy2(path, backup)
+    with open(path, "w", encoding="latin-1", newline="") as f:
+        f.write(text)
+    return backup
 
 
 def fmt_triple(t) -> str:

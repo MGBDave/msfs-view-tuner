@@ -7,6 +7,7 @@ Built for wrap-around multi-monitor cockpits: you nudge the side views with hotk
 ## What it does
 
 - **Tooltips** on every control explain what it does and how to measure each value.
+- **Add and remove render windows.** Choose a monitor and a starting angle, or remove a window. This edits `UserCfg.opt` the way the sim does (with a backup) while the sim is closed, and takes effect at the next sim start.
 - **Live offsets.** Shows every extra render window from `UserCfg.opt` (`WindowCustom0` = "Window 1" in the sim) and changes its vertical, lateral and roll offsets in the running sim. The view moves on the next frame.
 - **Global hotkeys** that work while the sim has focus. Hold a key to sweep smoothly.
 - **On-screen readout.** A small display on the monitor being adjusted shows the window, axis and value. It never takes focus from the sim.
@@ -70,6 +71,8 @@ The screen overlay only shows whether a line looks straight on the glass. The do
 5. Check the seams. A kink or step means that side view's lateral (sideways step), vertical (up/down step) or roll (tilted lines) needs adjusting. The numbers show which angle lands on each screen edge.
 
 **Where the dome is centred:** with the MSFS 2024 `SimConnect.dll` (from the MSFS 2024 SDK), the tool asks the sim for the exact cockpit camera position. With an older `SimConnect.dll` (for example MobiFlight's copy), it centres on the aircraft's reference point, and you move it to your eye with the forward/right/up offsets. The tool looks for `SimConnect.dll` in the MSFS SDK folders, MobiFlight, and next to `MSFSViewTuner.exe`. *Find SimConnect.dll...* lets you choose one.
+
+**If the dome says Visible but you can't see it:** press *Test marker*. If a magenta 4 m cube appears 30 m ahead, the sim draws the package and the problem is placement. Press *Preview from outside* to see the whole dome in front of you. *Open log* shows every SimConnect step. After updating the tool, press *Install / update package* again and restart the sim, because the package contents change between versions.
 
 The first in-sim tests may turn up these issues, each of which has a setting:
 - **Numbers read backwards, or negative numbers appear on the right:** tick *Mirrored*.

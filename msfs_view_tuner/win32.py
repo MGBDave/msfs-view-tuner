@@ -126,7 +126,7 @@ def relaunch_as_admin() -> bool:
 def monitors():
     """[{name, x, y, w, h, primary}] in physical pixels (call set_dpi_aware first)."""
     if not IS_WINDOWS:
-        return [{"name": "Display", "x": 0, "y": 0, "w": 1920, "h": 1080, "primary": True}]
+        return [{"name": "Display", "x": 0, "y": 0, "w": 1920, "h": 1080, "primary": True, "enum": 0}]
     out = []
 
     def cb(hmon, hdc, lprc, data):
@@ -134,7 +134,7 @@ def monitors():
         mi.cbSize = ctypes.sizeof(mi)
         user32.GetMonitorInfoW(hmon, ctypes.byref(mi))
         r = mi.rcMonitor
-        out.append({"name": mi.szDevice.replace("\\\\.\\", ""), "x": r.left, "y": r.top,
+        out.append({"name": mi.szDevice.replace("\\\\.\\", ""), "x": r.left, "y": r.top, "enum": len(out),
                     "w": r.right - r.left, "h": r.bottom - r.top, "primary": bool(mi.dwFlags & 1)})
         return True
 

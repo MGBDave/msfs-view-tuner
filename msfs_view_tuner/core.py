@@ -131,6 +131,69 @@ class Tuner:
             self._bump()
             return backup
 
+    # ------------------------------------------------------------------ adding / removing render windows
+    def _require_sim_closed(self, what):
+        if not self.cfg_path:
+            raise RuntimeError("No UserCfg.opt loaded.")
+        if memscan.find_pid(self.exe_names):
+            raise RuntimeError(f"Close the sim first to {what}. The sim rewrites UserCfg.opt when it exits, "
+                               "so a change made while it runs would be lost.")
+
+    def monitor_numbering(self, monitors):
+        """Map Windows monitors to the sim's monitor numbers, learned from existing entries where possible.
+
+        monitors: list from win32.monitors() (each with an 'enum' index). Returns {enum_index: sim_number}.
+        """
+        known = {}
+        entries = [(self.main_cfg.get("Monitor"), self.main_cfg.get("PosX"), self.main_cfg.get("PosY"))]
+        entries += [(v.cfg.raw.get("Monitor"), v.cfg.raw.get("PosX"), v.cfg.raw.get("PosY"))
+                    for v in self.views + self.hidden if v.cfg.active]
+        for mon, x, y in entries:
+            try:
+                mon, x, y = int(mon), int(float(x)), int(float(y))
+            except (TypeError, ValueError):
+                continue
+            for m in monitors:
+                if m["x"] <= x + 8 < m["x"] + m["w"] and m["y"] <= y + 8 < m["y"] + m["h"]:
+                    known[m["enum"]] = mon
+        out = dict(known)
+        used = set(known.values())
+        # everything else: the sim counts like Windows enumerates (primary first), skipping numbers in use
+        order = sorted(monitors, key=lambda m: (not m["primary"], m["enum"]))
+        nxt = 0
+        for m in order:
+            if m["enum"] in out:
+                continue
+            while nxt in used:
+                nxt += 1
+            out[m["enum"]] = nxt
+            used.add(nxt)
+        return out
+
+    def add_render_window(self, monitor, triple, borderless=True, sim_number=None):
+        """Add a render window covering `monitor` (a win32.monitors() entry). Takes effect at next sim start."""
+        with self.lock:
+            self._require_sim_closed("add a render window")
+            text = usercfg.read_text(self.cfg_path)
+            num = sim_number if sim_number is not None else monitor.get("enum", 0)
+            new, slot = usercfg.add_window(text, num, monitor["x"], monitor["y"], monitor["w"], monitor["h"],
+                                           triple, borderless)
+            backup = usercfg.write_text(self.cfg_path, new)
+        self.load_cfg(self.cfg_path)
+        self.status = (f"Added Window {slot + 1} on {monitor.get('name', 'monitor')} - it opens the next time the "
+                       f"sim starts (backup: {os.path.basename(backup)})")
+        self._bump()
+        return slot
+
+    def remove_render_window(self, idx):
+        with self.lock:
+            self._require_sim_closed("remove a render window")
+            text = usercfg.read_text(self.cfg_path)
+            backup = usercfg.write_text(self.cfg_path, usercfg.set_active(text, idx, False))
+        self.load_cfg(self.cfg_path)
+        self.status = f"Removed Window {idx + 1} (backup: {os.path.basename(backup)})"
+        self._bump()
+
     # ------------------------------------------------------------------ sim link
     def sim_running(self):
         return memscan.find_pid(self.exe_names)

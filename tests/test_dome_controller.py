@@ -123,6 +123,21 @@ class ControllerTests(unittest.TestCase):
         self.assertAlmostEqual(pose[2], 300.0 + 2.0 / 0.3048, places=3)
         self.assertEqual(pose[3:5], (0.0, 0.0))
 
+    def test_marker_and_preview(self):
+        self.settings["radius"] = 100.0
+        self.c.command("marker")
+        self._wait(lambda: self.c.test_obj is not None)
+        title, pose = self.fakes[0].spawned[-1]
+        self.assertEqual(title, "MVT Test Marker")
+        self.assertGreater(pose[1], -75.0)            # heading 090: 30 m ahead is east
+        self.assertEqual(pose[3:5], (0.0, 0.0))
+        self.c.command("preview")
+        self._wait(lambda: len(self.fakes[0].spawned) == 2)
+        self.assertEqual(self.fakes[0].spawned[-1][0], "MVT Calibration Dome")
+        self.assertEqual(len(self.fakes[0].objects), 1)  # the marker was removed first
+        self.c.command("hide")
+        self._wait(lambda: not self.fakes[0].objects)
+
     def test_loop_error_is_reported_not_fatal(self):
         def boom():
             raise ValueError("bad")

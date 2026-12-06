@@ -53,7 +53,7 @@ REF_WORLD = 2
 USER_OBJECT = 0
 
 DEF_POSE = 1
-REQ_USER_POSE, REQ_DOME_POSE, REQ_SPAWN, REQ_REMOVE = 1, 2, 10, 11
+REQ_USER_POSE, REQ_DOME_POSE, REQ_SPAWN, REQ_REMOVE, REQ_SPAWN_TEST = 1, 2, 10, 11, 12
 POSE_VARS = (("PLANE LATITUDE", "degrees"), ("PLANE LONGITUDE", "degrees"), ("PLANE ALTITUDE", "feet"),
              ("PLANE PITCH DEGREES", "degrees"), ("PLANE BANK DEGREES", "degrees"),
              ("PLANE HEADING DEGREES TRUE", "degrees"))
@@ -281,6 +281,8 @@ class DomeController(threading.Thread):
         self.pending_since = None
         self.last_exception = None
         self.logged_pose = False
+        self.test_obj = None
+        self.test_kind = None
 
     # ---- called from the GUI / hotkeys / remote
     def command(self, name, *args):
@@ -405,6 +407,10 @@ class DomeController(threading.Thread):
                     self.pending_since = None
                     self._set(visible=True)
                     self.sc.request_pose(REQ_DOME_POSE, obj, PERIOD_ONCE)
+                elif req == REQ_SPAWN_TEST:
+                    self.test_obj = obj
+                    self.pending_since = None
+                    self._set(visible=True)
             elif rid in RECV_CAMERA_DATA_IDS and len(data) >= 84:
                 self.cam_reply = parse_camera(data)
                 log.debug("camera data %s", self.cam_reply)
@@ -431,6 +437,8 @@ class DomeController(threading.Thread):
                     self._place(force_spawn=self.obj is None)
                 elif name == "hide":
                     self._remove()
+                elif name in ("marker", "preview"):
+                    self._spawn_test(name)
                 elif name == "replace":  # offsets / orientation changed (args[0]=True: recreate, e.g. mirror)
                     if self.obj is not None:
                         self._place(force_spawn=bool(args and args[0]))
@@ -531,8 +539,39 @@ class DomeController(threading.Thread):
                                        or abs(target[5] - self.placed[5]) > 0.2):
             self._place()
 
+    def _spawn_test(self, kind):
+        """Diagnostics: a solid cube 30 m ahead, or the whole dome ahead of you seen from outside."""
+        from .dome import TITLE_MARKER
+        target, source = self._dome_target()
+        if target is None:
+            self._set(f"Can't place it: {source}")
+            return
+        if self.obj is not None:
+            self.sc.remove(self.obj)
+            self.obj, self.placed = None, None
+        if self.test_obj is not None:
+            self.sc.remove(self.test_obj)
+            self.test_obj = None
+        lat, lon, alt, pitch, bank, hdg = target
+        ahead = 30.0 if kind == "marker" else 3.0 * float(self.s.get("radius", 120.0))
+        lat, lon, alt = offset_position(lat, lon, alt, hdg, ahead, 0.0, 0.0)
+        title = TITLE_MARKER if kind == "marker" else self._title()
+        pose = (lat, lon, alt, 0.0, 0.0, hdg)
+        log.info("test %s: %s at %s (%.0f m ahead of the %s)", kind, title, pose, ahead, source)
+        self.pending_since = time.monotonic()
+        self.test_kind = kind
+        if not self.sc.spawn(title, pose, REQ_SPAWN_TEST):
+            self.pending_since = None
+            self._set("SimConnect refused the request (see dome.log).")
+            return
+        what = "a magenta 4 m cube 30 m straight ahead" if kind == "marker" else \
+            f"the dome {ahead:.0f} m straight ahead, seen from outside"
+        self._set(f"Test: look for {what}. Press Hide dome to remove it.", source=f"test ({kind})")
+
     def _remove(self):
         if self.obj is not None and self.sc:
             self.sc.remove(self.obj)
-        self.obj, self.placed = None, None
+        if self.test_obj is not None and self.sc:
+            self.sc.remove(self.test_obj)
+        self.obj, self.placed, self.test_obj = None, None, None
         self._set("Dome hidden", visible=False)

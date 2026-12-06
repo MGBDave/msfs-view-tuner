@@ -390,6 +390,14 @@ class App:
             w.destroy()
         self.rows.clear()
         self.headers = {}
+        bar = ttk.Frame(self.views_frame)
+        bar.pack(fill="x", padx=6, pady=(6, 0))
+        tip(ttk.Button(bar, text="Add render window...", command=self._add_window_dialog),
+            "Adds a new render window on a monitor you choose, with a starting angle. MSFS only creates render "
+            "windows when it starts, so this needs the sim closed and appears the next time you start it. "
+            "UserCfg.opt is backed up first.").pack(side="left")
+        ttk.Label(bar, foreground="#777", text="  Adding or removing windows needs the sim closed; it takes "
+                                               "effect at the next sim start.").pack(side="left")
         self._build_main_card()
         if not self.tuner.views:
             ttk.Label(self.views_frame, padding=20, wraplength=700, text=(
@@ -449,6 +457,9 @@ class App:
             tip(ttk.Button(tools, text="Mirror to other side", command=lambda i=v.idx: self.tuner.mirror(i)),
                 "Copies this window to the window on the opposite side: same vertical, lateral and roll "
                 "flipped. Tune one side, then mirror it (Ctrl+Alt+Num*).").pack(side="left")
+            tip(ttk.Button(tools, text="Remove window", command=lambda i=v.idx: self._remove_window(i)),
+                "Removes this render window the way the sim does (marks its slot unused in UserCfg.opt). Needs the "
+                "sim closed; a backup of UserCfg.opt is made first.").pack(side="right")
         if self.tuner.hidden:
             names = ", ".join(v.name for v in self.tuner.hidden)
             tip(ttk.Label(self.views_frame, foreground="#777", padding=(8, 4), text=(
@@ -503,11 +514,9 @@ class App:
             info.update(x=int(float(c["PosX"])), y=int(float(c["PosY"])))
         except (KeyError, ValueError):
             pass
-        if res and "x" in res:
-            try:
-                info["w"], info["h"] = (int(n) for n in res.lower().split("x")[:2])
-            except ValueError:
-                pass
+        size = usercfg.parse_size(res)
+        if size:
+            info["w"], info["h"] = size
         return info, mons
 
     def _monitor_text(self, x, y, w, h, mons):
@@ -537,16 +546,126 @@ class App:
                                 else "unknown until the sim is running")
             L["position"].config(text="-")
         L["resolution"].config(text=f"{info['w']} x {info['h']}" if "w" in info else info.get("res_text", "-"))
-        if c.get("FullscreenBorderless") in ("1", "true", "True"):
-            mode = "Borderless full screen"
-        elif c.get("Windowed") in ("1", "true", "True"):
-            mode = "Windowed"
-        elif c.get("Windowed") in ("0", "false", "False"):
-            mode = "Full screen"
-        else:
-            mode = "-"
-        L["mode"].config(text=mode)
+        L["mode"].config(text=usercfg.describe_mode(c))
         L["source"].config(text=info["source"])
+
+    def _remove_window(self, idx):
+        if not messagebox.askyesno("Remove render window",
+                                   f"Remove Window {idx + 1} from UserCfg.opt?\n\nIt disappears the next time the "
+                                   "sim starts. A backup of UserCfg.opt is made first."):
+            return
+        try:
+            self.tuner.remove_render_window(idx)
+        except Exception as e:
+            messagebox.showwarning("Remove render window", str(e))
+
+    def _suggest_lateral(self, mon):
+        """Starting lateral angle for a new window on `mon`: mirror an existing side view, else the geometry helper."""
+        t = self.tuner
+        size = usercfg.parse_size(t.main_cfg.get("Resolution", ""))
+        try:
+            main_cx = int(float(t.main_cfg.get("PosX", 0))) + (size[0] // 2 if size else 0)
+        except ValueError:
+            main_cx = 0
+        side = 1 if mon["x"] + mon["w"] / 2 > main_cx else -1
+        others = [abs(v.values[1]) for v in t.views if v.values[1] * side < 0 and abs(v.values[1]) > 1]
+        if others:
+            return side * others[0], "mirrors the window on the other side"
+        try:
+            r = geometry.wrap(*(self.g[k].get() for k in ("eye", "cw", "sw", "wrap")), self.g["gap"].get())
+            return side * round(r.side_direction, 2), "from the Geometry helper"
+        except (ValueError, tk.TclError):
+            return side * 45.0, "a rough default"
+
+    def _add_window_dialog(self):
+        if self.tuner.sim_running():
+            messagebox.showwarning("Add render window", "Close the sim first. MSFS only creates render windows "
+                                                        "when it starts, and it rewrites UserCfg.opt on exit.")
+            return
+        mons = win32.monitors()
+        numbering = self.tuner.monitor_numbering(mons)
+        used = {}
+        for v in self.tuner.views:
+            m = win32.monitor_at(v.cfg.posx + 8, v.cfg.posy + 8, mons)
+            if m:
+                used[m["enum"]] = v.name
+        main = self._main_info()[0]
+        if "x" in main:
+            m = win32.monitor_at(main["x"] + 8, main["y"] + 8, mons)
+            if m:
+                used.setdefault(m["enum"], "main view")
+
+        d = tk.Toplevel(self.root)
+        d.title("Add render window")
+        d.transient(self.root)
+        d.grab_set()
+        f = ttk.Frame(d, padding=12)
+        f.pack(fill="both", expand=True)
+        labels = []
+        for i, m in enumerate(mons, start=1):
+            note = f"  - in use by {used[m['enum']]}" if m["enum"] in used else ""
+            labels.append(f"{i}: {m['name']}  {m['w']}x{m['h']} at {m['x']},{m['y']}"
+                          f"{', primary' if m['primary'] else ''}{note}")
+        ttk.Label(f, text="Monitor").grid(row=0, column=0, sticky="w")
+        mon_var = tk.StringVar()
+        cb = tip(ttk.Combobox(f, textvariable=mon_var, values=labels, state="readonly", width=62),
+                 "The screen the new render window will fill. Monitors that already show a view are marked.")
+        cb.grid(row=0, column=1, columnspan=3, sticky="w", pady=2)
+        free = [i for i, m in enumerate(mons) if m["enum"] not in used]
+        cb.current(free[0] if free else 0)
+        mode = tk.StringVar(value="borderless")
+        ttk.Label(f, text="Mode").grid(row=1, column=0, sticky="w")
+        tip(ttk.Radiobutton(f, text="Borderless full screen", value="borderless", variable=mode),
+            "Fills the monitor exactly, no title bar. Recommended for a wrap-around setup.").grid(row=1, column=1, sticky="w")
+        tip(ttk.Radiobutton(f, text="Windowed", value="windowed", variable=mode),
+            "A normal window with a title bar, sized to the monitor.").grid(row=1, column=2, sticky="w")
+        lat = tk.StringVar()
+        why = ttk.Label(f, foreground="#666")
+
+        def suggest(_e=None):
+            v, reason = self._suggest_lateral(mons[cb.current()])
+            lat.set(f"{v:.2f}")
+            why.config(text=f"({reason}; right = +, left = −)")
+        cb.bind("<<ComboboxSelected>>", suggest)
+        suggest()
+        ttk.Label(f, text="Starting lateral").grid(row=2, column=0, sticky="w")
+        tip(ttk.Entry(f, textvariable=lat, width=10, justify="right"),
+            "Starting left/right angle in degrees. Fine-tune it live on the Views tab once the sim is running.").grid(
+            row=2, column=1, sticky="w")
+        why.grid(row=2, column=2, columnspan=2, sticky="w")
+        sim_num = ttk.Label(f, foreground="#666")
+        sim_num.grid(row=3, column=1, columnspan=3, sticky="w", pady=(4, 0))
+
+        def show_num(_e=None):
+            sim_num.config(text=f"Written as Monitor {numbering[mons[cb.current()]['enum']]} in UserCfg.opt "
+                                "(the sim's own numbering, matched to your existing windows).")
+            suggest()
+        cb.bind("<<ComboboxSelected>>", show_num)
+        show_num()
+
+        def ok():
+            try:
+                lateral = float(lat.get())
+            except ValueError:
+                messagebox.showwarning("Add render window", "The starting lateral must be a number.", parent=d)
+                return
+            m = mons[cb.current()]
+            try:
+                slot = self.tuner.add_render_window(m, (0.0, lateral, 0.0), mode.get() == "borderless",
+                                                    numbering[m["enum"]])
+            except Exception as e:
+                messagebox.showwarning("Add render window", str(e), parent=d)
+                return
+            d.destroy()
+            messagebox.showinfo("Add render window", f"Added Window {slot + 1}. Start the sim and it opens on "
+                                                     f"{m['name']}. If it lands on the wrong screen, move it with the "
+                                                     "sim's Multi Window settings once and the tool will learn "
+                                                     "the numbering.")
+        d.keep = (mon_var, mode, lat)  # Tk variables vanish when Python drops them; keep them with the dialog
+        b = ttk.Frame(f)
+        b.grid(row=4, column=0, columnspan=4, sticky="e", pady=(12, 0))
+        ttk.Button(b, text="Add window", command=ok).pack(side="left", padx=4)
+        ttk.Button(b, text="Cancel", command=d.destroy).pack(side="left")
 
     def _entry_set(self, idx, axis, sv):
         try:
@@ -867,6 +986,12 @@ class App:
                           "Shows or hides the dome in the sim (Ctrl+Alt+Num1, or the tablet remote). It's placed "
                           "at your eye position at that moment.")
         self.dm_btn.pack(side="left")
+        tip(ttk.Button(r, text="Test marker", command=lambda: self.dome_ctl.command("marker")),
+            "Places a solid magenta 4 m cube 30 m straight ahead. If you can see it, the package loads and draws; "
+            "if not, the sim isn't drawing our models at all. Remove it with Hide dome.").pack(side="left", padx=(8, 0))
+        tip(ttk.Button(r, text="Preview from outside", command=lambda: self.dome_ctl.command("preview")),
+            "Places the whole dome three radii straight ahead so you see it from the outside, like a big "
+            "wireframe ball. Tells apart 'the dome doesn't draw' from 'it draws but isn't around me'.").pack(side="left", padx=4)
         self.dm_state = ttk.Label(r, foreground="#555")
         self.dm_state.pack(side="left", padx=10)
 
@@ -1012,7 +1137,9 @@ class App:
             lines.append(f"Cockpit camera field of view reported by the sim: {c.fov:.1f}°")
         self.dm_conn.config(text="\n".join(lines))
         self.dm_btn.config(text="Hide dome" if c.visible else "Show dome")
-        if c.visible:
+        if c.visible and c.test_obj is not None:
+            state = "Test object placed - see the status line"
+        elif c.visible:
             state = "Visible - centred on the " + c.source
         elif c.pending_since is not None:
             state = "Asking the sim to create the dome…"
