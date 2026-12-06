@@ -67,11 +67,9 @@ class FakeLink:
         return True
 
     def locate(self, targets, deep=False, progress=None, cancel=None):
-        out = {}
-        for t in targets:
-            c = memscan.find_candidates(bytes(self.mem), t["posx"], t["posy"], t["triples"])
-            out[t["idx"]] = [to for _, to in c]
-        return out
+        m = BufferMem(bytes(self.mem))
+        res, _ = memscan.Locator(m.search, m.read).run(targets)
+        return res
 
 
 class UserCfgTests(unittest.TestCase):
@@ -228,6 +226,85 @@ class TunerTests(unittest.TestCase):
         [t.start() for t in ths]
         [t.join() for t in ths]
         self.assertAlmostEqual(self.t.view(0).values[1], 91.4 + 800 * 0.1, places=2)
+
+
+def struct_mem(windows, gap_pad=4):
+    """Fake sim memory with one struct per window, all with the same layout:
+    PosX PosY | ResW ResH | FsW FsH | <pad zeros> | vertical lateral roll | <zeros>"""
+    mem = bytearray(os.urandom(256))
+    addrs = []
+    for posx, posy, res, fs, tri in windows:
+        mem += struct.pack("<ii", posx, posy) + struct.pack("<ii", *res) + struct.pack("<ii", *fs)
+        mem += b"\0" * gap_pad
+        addrs.append(len(mem))
+        mem += struct.pack("<fff", *tri) + b"\0" * 40
+        mem += os.urandom(64)
+    return bytes(mem), addrs
+
+
+class BufferMem:
+    def __init__(self, buf):
+        self.buf = buf
+
+    def search(self, patterns):
+        out = {}
+        for p in patterns:
+            out[p] = [i for i in memscan._iter_find(self.buf, p) if i % 4 == 0]
+        return out
+
+    def read(self, addr, n):
+        return self.buf[addr:addr + n] if 0 <= addr < len(self.buf) else None
+
+
+class LocatorTests(unittest.TestCase):
+    def target(self, idx, posx, posy, res, fs, tri):
+        return {"idx": idx, "pos": (posx, posy), "res": res, "fsres": fs, "triples": [tri]}
+
+    def test_zero_window_found_through_layout_not_zeros(self):
+        # the user's case: Window 1 at 0,0 with a distinctive lateral; Window 2 all zeros
+        buf, addrs = struct_mem([(0, 0, (3440, 1440), (3440, 1440), (0, 51.51, 0)),
+                                 (3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
+        m = BufferMem(buf)
+        res, layout = memscan.Locator(m.search, m.read).run([
+            self.target(0, 0, 0, (3440, 1440), (3440, 1440), (0, 51.509998, 0)),
+            self.target(1, 3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
+        self.assertEqual(res[0], [addrs[0]])
+        self.assertEqual(res[1], [addrs[1]])          # not 4 bytes early, where the old code landed
+        self.assertTrue(layout["size"])
+
+        # layout remembered: a later session where every window is zero still links correctly
+        buf2, addrs2 = struct_mem([(0, 0, (3440, 1440), (3440, 1440), (0, 0, 0)),
+                                   (3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
+        m2 = BufferMem(buf2)
+        res2, _ = memscan.Locator(m2.search, m2.read).run([
+            self.target(1, 3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))], layout)
+        self.assertEqual(res2[1], [addrs2[1]])
+
+    def test_old_gap_scan_would_have_mislinked(self):
+        buf, addrs = struct_mem([(3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
+        c = memscan.find_candidates(buf, 3440, 0, [(0, 0, 0)])
+        self.assertNotEqual(c[0][1], addrs[0])         # documents the bug this replaces
+
+    def test_zero_window_left_unlinked_when_unsure(self):
+        # no distinctive window to learn the layout from: don't guess
+        buf, _ = struct_mem([(3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
+        m = BufferMem(buf)
+        res, layout = memscan.Locator(m.search, m.read).run([
+            self.target(1, 3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
+        self.assertEqual(res[1], [])
+
+    def test_two_identical_zero_windows_not_cross_linked(self):
+        buf, addrs = struct_mem([(0, 0, (3440, 1440), (3440, 1440), (0, 51.51, 0)),
+                                 (3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0)),
+                                 (-1920, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
+        m = BufferMem(buf)
+        res, _ = memscan.Locator(m.search, m.read).run([
+            self.target(0, 0, 0, (3440, 1440), (3440, 1440), (0, 51.509998, 0)),
+            self.target(1, 3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0)),
+            self.target(2, -1920, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
+        # same-size windows can't be told apart by size alone: neither may grab the other's block
+        for idx, a in ((1, addrs[1]), (2, addrs[2])):
+            self.assertIn(res[idx], ([], [a]))
 
 
 class PhantomWindowTests(unittest.TestCase):

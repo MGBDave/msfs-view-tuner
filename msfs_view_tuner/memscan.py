@@ -79,6 +79,120 @@ def pos_at(buf, posx, posy) -> bool:
     return any(buf[:8] == p for p in pos_patterns(posx, posy))
 
 
+def ambiguous(triples) -> bool:
+    """All-zero offsets can't identify a window: zeros are everywhere next to the real block."""
+    return all(all(abs(v) < 1e-3 for v in t) for t in triples)
+
+
+def pair_patterns(pair):
+    """Byte patterns for a distinctive (a, b) int pair (as int32 and float32); none for (0, 0)."""
+    if not pair or (pair[0] == 0 and pair[1] == 0):
+        return []
+    a, b = int(pair[0]), int(pair[1])
+    return [struct.pack("<ii", a, b), struct.pack("<ff", float(a), float(b))]
+
+
+LAYOUT_FIELDS = ("pos", "res", "fsres")  # per-window pairs searched in memory
+LAYOUT_SPAN = 512  # how far before the rotation block the other fields of the same window may sit
+
+
+class Locator:
+    """Finds each window's rotation block.
+
+    search(patterns) -> {pattern: [absolute addresses]}   (one sweep over memory for many patterns)
+    read(addr, n) -> bytes or None
+
+    1. Windows with non-zero offsets: PosX/PosY anchor followed by the matching triple, or the exact
+       triple when the window sits at 0,0.
+    2. Learn the window struct layout from those: where PosX/PosY, Resolution and FullScreenResolution
+       sit relative to the rotation block. Every window uses the same struct.
+    3. Windows whose offsets are all zero are then found from their own position/resolution fields
+       using that layout, never by matching zeros (which lands on the wrong slot).
+    """
+
+    def __init__(self, search, read):
+        self.search, self.read = search, read
+
+    def run(self, targets, layout=None):
+        layout = dict(layout or {})
+        pats = set()
+        for t in targets:
+            for f in LAYOUT_FIELDS:
+                pats.update(pair_patterns(t.get(f)))
+            for tr in t["triples"]:
+                if not all(v == 0 for v in tr):
+                    pats.add(struct.pack("<fff", *tr))
+        hits = self.search(sorted(pats)) if pats else {}
+
+        def matches(pair):
+            out = []
+            for p in pair_patterns(pair):
+                out += [a for a in hits.get(p, []) if a % 4 == 0]
+            return out
+
+        results = {t["idx"]: [] for t in targets}
+        sure = [t for t in targets if not ambiguous(t["triples"])]
+        unsure = [t for t in targets if ambiguous(t["triples"])]
+
+        # 1) distinctive windows
+        for t in sure:
+            found = []
+            for p in matches(t.get("pos")):
+                blob = self.read(p, 8 + 128 + 12)
+                if not blob:
+                    continue
+                for o, to in find_candidates(blob, t["pos"][0], t["pos"][1], t["triples"]):
+                    found.append(p + to)
+            if not found:
+                for tr in t["triples"]:
+                    if not all(v == 0 for v in tr):
+                        found += [a for a in hits.get(struct.pack("<fff", *tr), []) if a % 4 == 0]
+            results[t["idx"]] = sorted(set(found))[:MAX_ADDRS_PER_WINDOW]
+
+        # 2) learn the layout from the distinctive windows: every offset (before the block) at which
+        #    this window's position pair or its screen size (Resolution / FullScreenResolution) appears
+        learned = {"pos": set(), "size": set()}
+        for t in sure:
+            for addr in results[t["idx"]]:
+                for field, pairs in (("pos", [t.get("pos")]), ("size", [t.get("res"), t.get("fsres")])):
+                    for pair in pairs:
+                        for m in matches(pair):
+                            if 0 < addr - m <= LAYOUT_SPAN:
+                                learned[field].add(addr - m)
+        for f, offs in learned.items():
+            if offs:
+                layout[f] = sorted(set(layout.get(f, [])) | offs)[:6]
+
+        # 3) zero-offset windows, located through the layout. Every field that points at the same
+        #    address is one vote; at least two independent votes are needed, so a coincidence can't
+        #    link a window to the wrong place.
+        for t in unsure:
+            score = {}
+            for f, pairs in (("pos", [t.get("pos")]), ("size", [t.get("res"), t.get("fsres")])):
+                for o in layout.get(f, []):
+                    seen = set()
+                    for pair in pairs:
+                        for m in matches(pair):
+                            a = m + o
+                            if (a, pair) not in seen:
+                                seen.add((a, pair))
+                                score[a] = score.get(a, 0) + 1
+            if not score:
+                continue
+            best = max(score.values())
+            if best < 2:
+                continue
+            claimed = {x for addrs in results.values() for x in addrs}
+            cands = []
+            for a in sorted(x for x, n in score.items() if n == best and x not in claimed):
+                b = self.read(a, 12)
+                if b and len(b) == 12 and plausible(struct.unpack("<fff", b)):
+                    cands.append(a)
+            if len(cands) == 1:  # anything else is a guess - better to leave the window unlinked
+                results[t["idx"]] = cands
+        return results, layout
+
+
 # --------------------------------------------------------------------------- Windows process access
 
 IS_WINDOWS = sys.platform == "win32"
@@ -306,7 +420,7 @@ class SimLink:
             mt = int(os.path.getmtime(path))
         except OSError:
             mt = 0
-        return f"{self.exe}|{size}|{mt}"
+        return f"v2|{self.exe}|{size}|{mt}"
 
     def _load_cache(self):
         try:
@@ -324,66 +438,44 @@ class SimLink:
             pass
 
     # ---- search
+    def _search(self, regions, patterns, progress=None, label="", total=1, cancel=None):
+        """One sweep over `regions`, collecting every 4-byte-aligned address of each pattern."""
+        hits = {p: set() for p in patterns}
+        done = 0
+        for rbase, rsize in regions:
+            if cancel and cancel():
+                break
+            for caddr, data in self.proc.chunks(rbase, rsize):
+                for p in patterns:
+                    for i in _iter_find(data, p):
+                        if (caddr + i) % 4 == 0:
+                            hits[p].add(caddr + i)
+            done += rsize
+            if progress:
+                progress(min(1.0, done / max(total, 1)), label)
+        return {p: sorted(v) for p, v in hits.items()}
+
+    def _read(self, addr, n):
+        return self.proc.read(addr, n) if self.proc else None
+
     def locate(self, targets, deep=False, progress=None, cancel=None):
-        """targets: list of dicts {idx, posx, posy, triples}. Returns {idx: [addr, ...]}."""
-        results = {t["idx"]: [] for t in targets}
-        anchors = {}
+        """targets: dicts {idx, pos, res, fsres, triples}. Returns {idx: [addr, ...]}."""
         base, size, _ = self.mod
         cache_all = self._load_cache()
         key = self._cache_key()
-        cache = cache_all.get(key, {})
+        layout = cache_all.get(key, {}).get("layout")
 
-        # 1) cached layout from an earlier run on the same build
-        for t in targets:
-            ent = cache.get(str(t["idx"]))
-            if not ent:
-                continue
-            pa = base + ent["pos_rva"]
-            ta = pa + ent["gap"]
-            b = self.proc.read(pa, 8)
-            tr = self.read_triple(ta)
-            if b and pos_at(b, t["posx"], t["posy"]) and plausible(tr):
-                results[t["idx"]] = [ta]
-                anchors[t["idx"]] = ent
-
-        def scan(region_iter, label, total_hint):
-            pending = [t for t in targets if not results[t["idx"]]]
-            if not pending:
-                return
-            done = 0
-            found = {t["idx"]: {} for t in pending}
-            for rbase, rsize in region_iter:
-                if cancel and cancel():
-                    return
-                for caddr, data in self.proc.chunks(rbase, rsize):
-                    for t in pending:
-                        for po, to in find_candidates(data, t["posx"], t["posy"], t["triples"]):
-                            found[t["idx"]][caddr + to] = caddr + po
-                        if t["posx"] == 0 and t["posy"] == 0:
-                            for tc in t["triples"]:
-                                for to in find_triple_exact(data, tc):
-                                    found[t["idx"]].setdefault(caddr + to, None)
-                done += rsize
-                if progress:
-                    progress(min(1.0, done / max(total_hint, 1)), label)
-            for t in pending:
-                addrs = sorted(found[t["idx"]])[:MAX_ADDRS_PER_WINDOW]
-                results[t["idx"]] = addrs
-                if addrs:
-                    pa = found[t["idx"]][addrs[0]]
-                    if pa is not None and base <= pa < base + size:
-                        anchors[t["idx"]] = {"pos_rva": pa - base, "gap": addrs[0] - pa}
-
-        # 2) writable sections of the sim executable
-        scan(self.proc.regions(base, base + size), "Scanning sim executable", size)
-
-        # 3) optional: every private writable region (slow, several GB)
+        regions = list(self.proc.regions(base, base + size))
+        total = sum(sz for _, sz in regions)
         if deep:
-            regs = list(self.proc.regions(want_type=MEM_PRIVATE))
-            total = sum(s for _, s in regs)
-            scan(iter(regs), "Deep scan of sim memory", total)
+            private = list(self.proc.regions(want_type=MEM_PRIVATE))
+            regions += private
+            total += sum(sz for _, sz in private)
+        label = "Deep scan of sim memory" if deep else "Scanning sim executable"
 
-        if anchors:
-            cache_all[key] = {str(k): v for k, v in anchors.items()}
+        loc = Locator(lambda pats: self._search(regions, pats, progress, label, total, cancel), self._read)
+        results, layout = loc.run(targets, layout)
+        if layout:
+            cache_all[key] = {"layout": layout}
             self._save_cache(cache_all)
         return results

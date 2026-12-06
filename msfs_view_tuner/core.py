@@ -220,11 +220,13 @@ class Tuner:
             targets = []
             with self.lock:
                 for v in self.views + self.hidden:
-                    triples = [tuple(v.cfg.triple), tuple(v.values)]
-                    last = self.session.get(str(v.idx))
-                    if last:
-                        triples.append(tuple(last))
-                    targets.append({"idx": v.idx, "posx": v.cfg.posx, "posy": v.cfg.posy,
+                    # values from UserCfg.opt, plus the current ones if this session already linked the
+                    # window correctly. Values remembered from older sessions are not used: they could
+                    # come from a wrong link and would just find the same wrong slot again.
+                    triples = [tuple(v.cfg.triple)] + ([tuple(v.values)] if v.linked else [])
+                    targets.append({"idx": v.idx, "pos": (v.cfg.posx, v.cfg.posy),
+                                    "res": usercfg.parse_size(v.cfg.raw.get("Resolution", "")),
+                                    "fsres": usercfg.parse_size(v.cfg.raw.get("FullScreenResolution", "")),
                                     "triples": list(dict.fromkeys(triples))})
 
             def prog(frac, label):
