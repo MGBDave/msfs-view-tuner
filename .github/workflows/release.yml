@@ -1,17 +1,55 @@
 name: Release
 
-# Push a tag like v0.2.0 to build MSFSViewTuner.exe and publish it as a GitHub release.
-# Running copies of the tool pick it up through the built-in updater.
+# Publishes MSFSViewTuner.exe as a GitHub release, which running copies pick up
+# through the built-in updater. Triggers:
+#   - a push to main where __version__ in msfs_view_tuner/__init__.py has no release yet
+#   - pushing a tag like v0.2.0 (the tag wins over __version__)
+#   - running the workflow by hand from the Actions tab
 on:
   push:
+    branches: [main]
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      needed: ${{ steps.v.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(sed -nE 's/^__version__ = "(.*)"/\1/p' msfs_view_tuner/__init__.py)"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists - nothing to do."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Will publish $tag"
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
     runs-on: windows-latest
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -19,10 +57,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Stamp version from tag
+      - name: Stamp version
         shell: pwsh
         run: |
-          $v = "${{ github.ref_name }}".TrimStart("v")
+          $v = $env:TAG.TrimStart("v")
           (Get-Content msfs_view_tuner/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$v`"" |
             Set-Content msfs_view_tuner/__init__.py
           Get-Content msfs_view_tuner/__init__.py
@@ -44,4 +82,4 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/MSFSViewTuner.exe dist/MSFSViewTuner.exe.sha256 --title "${{ github.ref_name }}" --generate-notes
+        run: gh release create "$env:TAG" dist/MSFSViewTuner.exe dist/MSFSViewTuner.exe.sha256 --target "$env:GITHUB_SHA" --title "$env:TAG" --generate-notes

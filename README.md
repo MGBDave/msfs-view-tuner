@@ -45,7 +45,7 @@ The tool checks GitHub for a newer release a few seconds after it starts. By def
 - **From source:** a git clone gets `git pull`; a plain unzipped folder gets the release's source unpacked over it.
 - **Private repo:** the updater needs a fine-grained GitHub token with read-only *Contents* access to this repo. Put it in `%APPDATA%\MSFSViewTuner\settings.json` under `"update": {"token": "github_pat_..."}`. If the repo is public, no token is needed.
 
-**Making a release:** no manual version bump is needed. Push a tag such as `v0.2.0`, and the *Release* workflow runs the tests, stamps the version, builds the exe and publishes the release that the updater looks for.
+**Making a release:** raise `__version__` in `msfs_view_tuner/__init__.py` (for example to `0.2.0`) and push to `main`. The *Release* workflow runs the tests on Windows, builds the exe and publishes release `v0.2.0`, which the updater picks up. Pushing a tag such as `v0.2.0` or running the workflow from the Actions tab works too. A version that already has a release is skipped.
 
 ## Typical session
 
