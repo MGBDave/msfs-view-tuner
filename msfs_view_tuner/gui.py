@@ -51,7 +51,7 @@ AXIS_HELP = {
 HOTKEY_FOR = {"vertical": ("Ctrl+Alt+Num2", "Ctrl+Alt+Num8"), "lateral": ("Ctrl+Alt+Num4", "Ctrl+Alt+Num6"),
               "roll": ("Ctrl+Alt+Num7", "Ctrl+Alt+Num9")}
 
-GEOMETRY_DEFAULTS = {"eye": 1500.0, "cw": 1430.0, "sw": 1430.0, "wrap": 45.0, "gap": 30.0}
+GEOMETRY_DEFAULTS = {"eye": 1500.0, "cw": 1430.0, "ch": 804.0, "sw": 1430.0, "sh": 804.0, "wrap": 45.0, "gap": 30.0}
 GEOMETRY_FIELDS = (
     ("eye", "Eye to centre screen", "mm",
      "Straight-line distance from your eyes (normal seated position) to the centre screen's surface, "
@@ -59,9 +59,17 @@ GEOMETRY_FIELDS = (
     ("cw", "Centre screen picture width", "mm",
      "Width of the lit picture area of the centre screen, not including the bezel. "
      "A 65\" 16:9 TV is about 1430 mm, a 75\" about 1650 mm."),
+    ("ch", "Centre screen picture height", "mm",
+     "Height of the lit picture area of the centre screen, not including the bezel. Sets the camera zoom: "
+     "the sim's vertical field of view should equal the angle this height covers from your eye. "
+     "A 65\" 16:9 TV is about 804 mm, a 34\" 3440x1440 ultrawide about 335 mm."),
     ("sw", "Side screen picture width", "mm",
      "Width of the lit picture area of each side screen, not including the bezel. "
      "Same as the centre width if all three screens are the same model."),
+    ("sh", "Side screen picture height", "mm",
+     "Height of the lit picture area of each side screen. Only used to check whether the side screens can "
+     "match the centre: every render window shares the main camera's vertical field of view, so a side "
+     "screen that looks smaller or larger from your eye shows things smaller or larger. 0 = skip the check."),
     ("wrap", "Side screen wrap angle", "°",
      "How far each side screen is turned in towards you from flat. 0° = all three screens in one flat line; "
      "90° = side screens at right angles to the centre one. Measure with an angle finder or work it out from "
@@ -70,6 +78,50 @@ GEOMETRY_FIELDS = (
      "Distance from the edge of the centre picture to the edge of the side picture where they meet: both "
      "bezels plus any space between the screens."),
 )
+
+def zoom_text(z) -> str:
+    if z.msfs_clamped:
+        msfs = "0 (wider needed)" if z.msfs_zoom == 0 else "100 (narrower needed)"
+    else:
+        msfs = f"{z.msfs_zoom:.0f}  (estimate)"
+    lines = [
+        f"Vertical FOV        {z.vfov:5.1f}°",
+        f"Centre horizontal   {z.centre_hfov:5.1f}°",
+        "",
+        f"MSFS zoom level     {msfs}",
+        f"MSFS Dev Mode Fov   {z.vfov_rad:.3f} rad  (exact)",
+        "ChasePlane zoom     match the dome check",
+        "",
+        "Dome check, view centred:",
+        f"  top/bottom edge   pitch ±{z.vfov / 2:.1f}°",
+        f"  left/right edge   yaw   ±{z.centre_hfov / 2:.1f}°",
+    ]
+    if z.side_scale is not None:
+        pct = (z.side_scale - 1) * 100
+        lines.append("")
+        if abs(pct) >= 3:
+            lines.append(f"Side screens show {abs(pct):.0f}% {'too large' if pct > 0 else 'too small'}")
+        else:
+            lines.append("Side screens match (within 3%)")
+    return "\n".join(lines)
+
+
+ZOOM_HELP = (
+    "MSFS zoom level: the Camera panel Zoom slider (0-100). There is no published formula, so this is "
+    "estimated from community measurements of the default cockpit cameras; 50 is each aircraft's own default "
+    "(cameras.cfg InitialZoom), so add-on aircraft can be off.\n\n"
+    "MSFS Dev Mode Fov: the exact way. Developer Mode > Debug > Aircraft > Camera Blend shows a Camera Infos "
+    "panel with 'Fov' (vertical, in radians). Zoom until it shows this number, then save the view "
+    "(Ctrl+F10 VFR / Ctrl+F9 IFR).\n\n"
+    "ChasePlane drives the same sim camera, so the field of view to aim for is the same; its zoom number "
+    "isn't documented in degrees, so zoom in ChasePlane until the dome check matches and save the view.\n\n"
+    "Dome check: show the calibration dome, centre the view with no offsets, and zoom until the dome's "
+    "pitch lines at these angles sit exactly on the centre screen's top and bottom edges. This works for "
+    "any aircraft and either camera system.\n\n"
+    "Side screens: every render window shares the main camera's vertical FOV, so a side screen that looks "
+    "smaller from your eye (further away, or shorter) shows things smaller than life. Wrapping it in or "
+    "moving it closer fixes that; the angles can't.")
+
 
 HOTKEY_HELP = {
     "lateral-": "Turn selected view left", "lateral+": "Turn selected view right",
@@ -890,8 +942,8 @@ class App:
             "Starting values for a three-screen wrap. All distances are in millimetres, measured from your eye "
             "position in the seat. Hover over a box for how to measure it. The lateral offset that lines up best "
             "is usually close to 'side screen centre "
-            "direction'; fine-tune it live from there. For seams to match, the sim's horizontal field of view on "
-            "the centre screen should be close to 'centre screen covers' (adjust with the sim's zoom).")
+            "direction'; fine-tune it live from there. Set the camera zoom first (right), since the offsets that "
+            "line up depend on it.")
                   ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
         saved = self.settings.get("geometry", {})
         self.g = {k: tk.DoubleVar(value=saved.get(k, v)) for k, v in GEOMETRY_DEFAULTS.items()}
@@ -900,11 +952,20 @@ class App:
             tip(ttk.Entry(f, textvariable=self.g[k], width=10, justify="right"), help_text).grid(row=r, column=1, sticky="w")
             ttk.Label(f, text=unit).grid(row=r, column=2, sticky="w", padx=4)
         tip(ttk.Button(f, text="Calculate", command=self._calc),
-            "Works out the angles below from these measurements (and remembers them).").grid(row=6, column=0, sticky="w", pady=8)
-        self.g_out = ttk.Label(f, text="", font=("Consolas", 11), justify="left")
-        self.g_out.grid(row=7, column=0, columnspan=4, sticky="w")
+            "Works out the angles and the camera zoom below from these measurements (and remembers them)."
+            ).grid(row=len(GEOMETRY_FIELDS) + 1, column=0, sticky="w", pady=8)
+        outs = ttk.Frame(f)
+        outs.grid(row=len(GEOMETRY_FIELDS) + 2, column=0, columnspan=4, sticky="w")
+        self.g_out = ttk.Label(outs, text="", font=("Consolas", 10), justify="left")
+        self.g_out.pack(side="left", anchor="n")
+        zf = ttk.LabelFrame(outs, text=" Camera zoom ", padding=6)
+        zf.pack(side="left", anchor="n", padx=(16, 0))
+        self.z_out = tip(ttk.Label(zf, text="Press Calculate.", font=("Consolas", 10), justify="left"),
+                         "The camera setting that makes the picture life-size on your centre screen at your eye "
+                         "distance. One setting covers every render window.\n\n" + ZOOM_HELP)
+        self.z_out.pack(anchor="w")
         a = ttk.Frame(f)
-        a.grid(row=8, column=0, columnspan=4, sticky="w", pady=10)
+        a.grid(row=len(GEOMETRY_FIELDS) + 3, column=0, columnspan=4, sticky="w", pady=10)
         ttk.Label(a, text="Apply to  left window").pack(side="left")
         self.g_left = tip(ttk.Combobox(a, state="readonly", width=12),
                           "The render window on your left monitor. It gets the negative lateral offset.")
@@ -917,17 +978,25 @@ class App:
             "Sends the calculated 'side screen centre direction' to both windows live (left −, right +). "
             "Vertical and roll are left alone. Fine-tune from there.").pack(side="left", padx=8)
         self.g_result = None
+        self._calc(save=False)
 
-    def _calc(self):
+    def _calc(self, save=True):
         try:
             r = geometry.wrap(self.g["eye"].get(), self.g["cw"].get(), self.g["sw"].get(),
                               self.g["wrap"].get(), self.g["gap"].get())
+            z = geometry.zoom(self.g["eye"].get(), self.g["cw"].get(), self.g["ch"].get(), self.g["sw"].get(),
+                              self.g["sh"].get(), self.g["wrap"].get(), self.g["gap"].get())
         except (ValueError, tk.TclError) as e:
             self.g_out.config(text=f"Can't calculate: {e}")
+            self.z_out.config(text="")
             return
+        self.z_out.config(text=zoom_text(z))
         self.g_result = r
-        self.settings["geometry"] = {k: v.get() for k, v in self.g.items()}
-        self._save_settings()
+        if save:
+            self.settings["geometry"] = {k: v.get() for k, v in self.g.items()}
+            self._save_settings()
+            if getattr(self, "_fitted", False):
+                self._fit_window()
         self.g_out.config(text=(
             f"Centre screen covers         {r.centre_fov:6.1f}°\n"
             f"Side screen centre direction {r.side_direction:6.1f}°   ← starting lateral offset (±)\n"

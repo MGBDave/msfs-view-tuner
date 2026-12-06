@@ -16,7 +16,7 @@ Built for wrap-around multi-monitor cockpits: you nudge the side views with hotk
 - **Tablet/phone remote.** A web page with big buttons, so you can tune from the seat with no keyboard. Turn on "Allow other devices on my network" in *Hotkeys and remote*.
 - **Mirror.** Copies one side's settings to the opposite window, with lateral and roll negated.
 - **Presets.** Saves and recalls whole layouts, for example per aircraft or per seat position.
-- **Geometry helper.** Works out starting values from screen widths, eye distance and wrap angle, all in millimetres.
+- **Geometry helper.** Works out starting values from screen widths, eye distance and wrap angle, all in millimetres. It also works out the camera zoom that makes the picture life-size at your eye distance: the vertical field of view, the exact Developer Mode Camera Infos "Fov" value in radians, an estimate for the MSFS Camera panel zoom level, and the angles the calibration dome's lines should sit at on the screen edges. Use the dome check for ChasePlane, whose zoom number isn't given in degrees. It also warns when the side screens can't match the centre one, since all render windows share one vertical field of view.
 - **Window placement.** Snaps a sim render window exactly onto a monitor (borderless) or nudges it by pixels.
 
 ## Default hotkeys (NumLock on)

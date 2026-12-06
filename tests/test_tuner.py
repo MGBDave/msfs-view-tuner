@@ -1,3 +1,4 @@
+import math
 import json
 import os
 import struct
@@ -367,6 +368,31 @@ class MiscTests(unittest.TestCase):
         self.assertEqual(win32.parse_hotkey("shift+f9"), (0x4, 0x78))
         with self.assertRaises(ValueError):
             win32.parse_hotkey("ctrl+alt")
+
+    def test_zoom(self):
+        # 100 mm tall picture 100 mm away covers 2*atan(0.5) = 53.13° vertically
+        z = geometry.zoom(100, 200, 100)
+        self.assertAlmostEqual(z.vfov, 53.130, places=2)
+        self.assertAlmostEqual(z.vfov_rad, math.radians(53.130), places=4)
+        self.assertAlmostEqual(z.centre_hfov, 90.0, places=6)
+        self.assertIsNone(z.side_scale)
+        # slider estimate round-trips and runs the right way (more zoom = narrower)
+        for zoom in (0, 12.5, 50, 77, 100):
+            self.assertAlmostEqual(geometry.msfs_zoom_for_vfov(geometry.vfov_for_msfs_zoom(zoom))[0], zoom, places=6)
+        self.assertGreater(geometry.msfs_zoom_for_vfov(25)[0], geometry.msfs_zoom_for_vfov(45)[0])
+        # 50 is the community-measured default: 78° across a 16:9 window
+        self.assertAlmostEqual(geometry.hfov_from_vfov(geometry.vfov_for_msfs_zoom(50), 16 / 9), 78.0, places=6)
+        self.assertEqual(geometry.msfs_zoom_for_vfov(100), (0.0, True))
+        self.assertEqual(geometry.msfs_zoom_for_vfov(5), (100.0, True))
+
+    def test_zoom_side_screens(self):
+        # flat identical screens at the same distance cover a bit less vertically (further away): smaller
+        z = geometry.zoom(800, 600, 340, 600, 340, 0, 0)
+        self.assertLess(z.side_scale, 1.0)
+        # wrapping the side screens in brings them closer, so they get nearer life-size
+        self.assertGreater(geometry.zoom(800, 600, 340, 600, 340, 60, 0).side_scale, z.side_scale)
+        with self.assertRaises(ValueError):
+            geometry.zoom(800, 600, 0)
 
     def test_geometry(self):
         # flat wall of three screens, eye 100 from a 200-wide centre: centre covers 90°
