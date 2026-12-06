@@ -34,6 +34,7 @@ PAGE = r"""<!doctype html>
 <header>
  <span class="steps" id="steps"></span>
  <button onclick="post('overlay',{})">Alignment lines</button>
+ <button id="dome" onclick="post('dome',{})">Calibration dome</button>
  <select id="preset"></select><button onclick="applyPreset()">Apply preset</button>
  <div id="status"></div>
 </header>
@@ -68,6 +69,7 @@ function render(){
     document.getElementById('preset').innerHTML='<option value="">Preset…</option>'+S.presets.map(p=>`<option>${p}</option>`).join('');}
   document.querySelectorAll('#steps button').forEach(b=>b.classList.toggle('on',parseFloat(b.dataset.s)===S.step));
   document.getElementById('status').textContent=S.status;
+  document.getElementById('dome').classList.toggle('on',!!S.dome);
   for(const v of S.windows){
     document.getElementById('w'+v.idx).classList.toggle('sel',v.idx===S.selected);
     const t=document.getElementById('t'+v.idx);t.textContent=v.linked?'LIVE':'not linked';t.className='tag '+(v.linked?'live':'dead');
@@ -147,6 +149,8 @@ def make_handler(tuner):
                     tuner.revert(idx)
                 elif cmd == "overlay":
                     tuner.request_overlay_toggle()
+                elif cmd == "dome":
+                    tuner.request_dome_toggle()
                 elif cmd == "preset":
                     tuner.apply_preset(str(body["name"]))
                 else:

@@ -57,6 +57,8 @@ class Tuner:
         self.progress = (0.0, "")
         self.event = None          # (text, monotonic time, view idx) for the on-screen display
         self.overlay_requests = 0  # bumped by hotkey / remote, consumed by the GUI
+        self.dome_requests = 0
+        self.dome_visible = False
         self.session = self._load_json("session.json")
         self.presets = self._load_json("presets.json")
 
@@ -330,6 +332,11 @@ class Tuner:
             self.overlay_requests += 1
             self._bump()
 
+    def request_dome_toggle(self):
+        with self.lock:
+            self.dome_requests += 1
+            self._bump()
+
     # ------------------------------------------------------------------ presets
     def save_preset(self, name):
         with self.lock:
@@ -360,6 +367,7 @@ class Tuner:
                 "selected": self.selected_idx(),
                 "busy": self.busy,
                 "presets": sorted(self.presets),
+                "dome": self.dome_visible,
                 "windows": [{
                     "idx": v.idx, "name": v.name, "linked": v.linked, "active": v.cfg.active,
                     "monitor": v.cfg.monitor, "pos": [v.cfg.posx, v.cfg.posy],

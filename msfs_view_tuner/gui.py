@@ -8,7 +8,8 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, geometry, updater, usercfg, win32
+from . import __version__, dome, geometry, updater, usercfg, win32
+from .simconnect import DomeController
 from .core import AXES, AXIS_LABEL, LIMITS, STEPS, Tuner
 from .webremote import RemoteServer
 
@@ -24,6 +25,7 @@ DEFAULT_SETTINGS = {
         "step_up": "ctrl+alt+num+",
         "step_down": "ctrl+alt+num-",
         "toggle_overlay": "ctrl+alt+num0",
+        "toggle_dome": "ctrl+alt+num1",
         "mirror": "ctrl+alt+num*",
         "revert": "ctrl+alt+num.",
     },
@@ -32,6 +34,10 @@ DEFAULT_SETTINGS = {
     "osd": True,
     "update": {"mode": "auto", "token": "", "repo": updater.REPO},
     "auto_attach": True,
+    "dome": {"source": "camera", "orientation": "aircraft", "mirrored": False, "follow": True,
+             "radius": dome.DEFAULT_RADIUS, "community": "", "simconnect_dll": "",
+             "offsets_camera": {"forward": 0.0, "right": 0.0, "up": 0.0},
+             "offsets_aircraft": {"forward": 0.0, "right": 0.0, "up": 0.0}},
 }
 
 AXIS_HELP = {
@@ -70,7 +76,7 @@ HOTKEY_HELP = {
     "vertical+": "Tilt view up", "vertical-": "Tilt view down",
     "roll-": "Roll view anticlockwise", "roll+": "Roll view clockwise",
     "next_window": "Select next render window", "step_up": "Bigger step", "step_down": "Smaller step",
-    "toggle_overlay": "Alignment lines on / off", "mirror": "Copy to opposite-side window (mirrored)",
+    "toggle_overlay": "Alignment lines on / off", "toggle_dome": "In-sim calibration dome on / off", "mirror": "Copy to opposite-side window (mirrored)",
     "revert": "Revert selected window to loaded values",
 }
 
@@ -259,6 +265,10 @@ class App:
         root.minsize(820, 560)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
+        self.dome_dirty = True
+        self.dome_ctl = DomeController(self.settings["dome"], on_change=lambda: setattr(self, "dome_dirty", True))
+        self.dome_ctl.start()
+        self.seen_dome_req = 0
         self.osd = OSD(root)
         self.overlay = Overlay(root, self.settings)
         self._build()
@@ -348,12 +358,13 @@ class App:
         canvas.configure(yscrollcommand=sb.set)
         canvas.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
+        self.root.bind_all("<MouseWheel>", self._wheel)
 
         self._build_overlay_tab()
         self._build_windows_tab()
         self._build_presets_tab()
         self._build_geometry_tab()
+        self._build_dome_tab()
         self._build_hotkey_tab()
 
         st = ttk.Frame(self.root, padding=(8, 0, 8, 6))
@@ -362,6 +373,15 @@ class App:
         self.status_lbl.pack(side="left", fill="x", expand=True)
         self.prog = ttk.Progressbar(st, length=200, mode="determinate", maximum=1.0)
         self.prog.pack(side="right")
+
+    def _wheel(self, e):
+        """Scroll whichever scrollable tab is under the mouse pointer."""
+        w = self.root.winfo_containing(e.x_root, e.y_root)
+        while w is not None:
+            if isinstance(w, tk.Canvas) and w.cget("yscrollcommand"):
+                w.yview_scroll(int(-e.delta / 120), "units")
+                return
+            w = w.master
 
     def _build_views(self):
         for w in self.views_frame.winfo_children():
@@ -681,6 +701,215 @@ class App:
         if self.g_right.get() in names:
             self.tuner.set_value(names[self.g_right.get()], "lateral", val)
 
+    # ------------------------------------------------------------------ calibration dome
+    def _build_dome_tab(self):
+        outer = ttk.Frame(self.nb)
+        self.nb.add(outer, text="Calibration dome")
+        canvas = tk.Canvas(outer, highlightthickness=0)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        f = ttk.Frame(canvas, padding=12)
+        f.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=f, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        d = self.settings["dome"]
+
+        ttk.Label(f, wraplength=780, text=(
+            "A wireframe dome drawn inside the sim, centred on your eye, with lines every 5° left/right and "
+            "up/down and numbered every 10°. Every render window sees it through its own camera, so when the "
+            "views are right the lines run unbroken across the screen seams and each number sits where your "
+            "geometry says it should (for example the 51° line on the edge you calculated). Best used parked, or "
+            "paused in slew mode a few hundred feet up so the ground doesn't hide the lower lines.")
+                  ).pack(anchor="w", pady=(0, 10))
+
+        # step 1: package
+        p = ttk.LabelFrame(f, text="1. Install the dome package (once, then restart the sim)", padding=8)
+        p.pack(fill="x", pady=4)
+        r1 = ttk.Frame(p)
+        r1.pack(fill="x")
+        ttk.Label(r1, text="Community folder").pack(side="left")
+        self.dm_comm = tk.StringVar(value=d.get("community") or self._guess_community() or "")
+        tip(ttk.Entry(r1, textvariable=self.dm_comm, width=60),
+            "Your MSFS Community folder. Found automatically from InstalledPackagesPath in UserCfg.opt; "
+            "change it if your add-ons live somewhere else.").pack(side="left", padx=6)
+        tip(ttk.Button(r1, text="Browse...", command=self._dome_browse_comm),
+            "Pick the Community folder by hand.").pack(side="left")
+        r2 = ttk.Frame(p)
+        r2.pack(fill="x", pady=(6, 0))
+        ttk.Label(r2, text="Dome radius").pack(side="left")
+        self.dm_radius = tk.DoubleVar(value=float(d.get("radius", dome.DEFAULT_RADIUS)))
+        tip(ttk.Spinbox(r2, from_=30, to=1000, increment=10, textvariable=self.dm_radius, width=7),
+            "Distance from your eye to the dome in metres. Bigger = small eye-position errors matter less, but "
+            "buildings, terrain and clouds closer than this hide parts of it. 120 m suits a parked aircraft; "
+            "use 300-500 m in the air.").pack(side="left", padx=4)
+        ttk.Label(r2, text="m").pack(side="left")
+        tip(ttk.Button(r2, text="Install / update package", command=self._dome_install),
+            "Writes the 'mvt-calibration-dome' package into the Community folder (replacing an older copy). "
+            "The sim only loads new packages at start-up, so restart it afterwards.").pack(side="left", padx=12)
+        self.dm_pkg = ttk.Label(p, foreground="#555")
+        self.dm_pkg.pack(anchor="w", pady=(6, 0))
+
+        # step 2: connection
+        c = ttk.LabelFrame(f, text="2. Connection to the sim", padding=8)
+        c.pack(fill="x", pady=4)
+        self.dm_conn = ttk.Label(c, wraplength=760, justify="left")
+        self.dm_conn.pack(anchor="w")
+        tip(ttk.Button(c, text="Find SimConnect.dll...", command=self._dome_pick_dll),
+            "The tool uses the SimConnect.dll already on your PC (MSFS 2024 SDK, MobiFlight, ...). Pick one by "
+            "hand if it wasn't found, or to use the MSFS 2024 SDK copy, which adds exact camera placement. "
+            "Takes effect after restarting the tool.").pack(anchor="w", pady=(6, 0))
+
+        # step 3: show and adjust
+        s3 = ttk.LabelFrame(f, text="3. Show and adjust", padding=8)
+        s3.pack(fill="x", pady=4)
+        r = ttk.Frame(s3)
+        r.pack(fill="x")
+        self.dm_btn = tip(ttk.Button(r, text="Show dome", command=self.tuner.request_dome_toggle),
+                          "Shows or hides the dome in the sim (Ctrl+Alt+Num1, or the tablet remote). It's placed "
+                          "at your eye position at that moment.")
+        self.dm_btn.pack(side="left")
+        self.dm_state = ttk.Label(r, foreground="#555")
+        self.dm_state.pack(side="left", padx=10)
+
+        self.dm_source = tk.StringVar(value=d.get("source", "camera"))
+        self.dm_orient = tk.StringVar(value=d.get("orientation", "aircraft"))
+        self.dm_mirror = tk.BooleanVar(value=bool(d.get("mirrored")))
+        self.dm_follow = tk.BooleanVar(value=bool(d.get("follow", True)))
+        g = ttk.Frame(s3)
+        g.pack(fill="x", pady=(8, 0))
+        ttk.Label(g, text="Centre on").grid(row=0, column=0, sticky="w")
+        tip(ttk.Radiobutton(g, text="Cockpit camera (exact, MSFS 2024)", value="camera", variable=self.dm_source,
+                            command=self._dome_opts), "Asks the sim where the cockpit camera is and centres the dome "
+            "there. Needs the MSFS 2024 SimConnect.dll. Falls back to the aircraft position if unavailable."
+            ).grid(row=0, column=1, sticky="w")
+        tip(ttk.Radiobutton(g, text="Aircraft position + offsets", value="aircraft", variable=self.dm_source,
+                            command=self._dome_opts), "Centres the dome on the aircraft's reference point moved by "
+            "the offsets below. Use the offsets to bring it to your eye position.").grid(row=0, column=2, sticky="w")
+        ttk.Label(g, text="Orientation").grid(row=1, column=0, sticky="w")
+        tip(ttk.Radiobutton(g, text="Follow aircraft attitude", value="aircraft", variable=self.dm_orient,
+                            command=self._dome_opts), "The 0°/0° point is straight ahead along the aircraft's nose, "
+            "tilted with the aircraft. Matches how the cockpit views are aimed.").grid(row=1, column=1, sticky="w")
+        tip(ttk.Radiobutton(g, text="Level with the horizon", value="level", variable=self.dm_orient,
+                            command=self._dome_opts), "The pitch-0 ring lies on the true horizon; only the heading "
+            "follows the aircraft.").grid(row=1, column=2, sticky="w")
+        tip(ttk.Checkbutton(g, text="Keep following the aircraft", variable=self.dm_follow, command=self._dome_opts),
+            "Re-centres the dome every second if the aircraft or camera moved (e.g. while slewing).").grid(
+            row=2, column=1, sticky="w")
+        tip(ttk.Checkbutton(g, text="Mirrored (numbers read backwards / negatives on the right)",
+                            variable=self.dm_mirror, command=lambda: self._dome_opts(respawn=True)),
+            "Swaps to the mirrored dome. Tick this only if the numbers in the sim read backwards or the negative "
+            "numbers appear on your right.").grid(row=2, column=2, sticky="w")
+
+        o = ttk.Frame(s3)
+        o.pack(fill="x", pady=(10, 0))
+        ttk.Label(o, text="Fine position (metres)").grid(row=0, column=0, sticky="w")
+        self.dm_step = tk.StringVar(value="0.25")
+        tip(ttk.Combobox(o, textvariable=self.dm_step, state="readonly", width=6, values=["0.05", "0.25", "1", "5"]),
+            "How far each − / + press moves the dome centre.").grid(row=0, column=1, sticky="w", padx=4)
+        self.dm_off_lbl = {}
+        names = (("forward", "Forward", "Moves the dome centre forward (+) or back (−) along the aircraft."),
+                 ("right", "Right", "Moves the dome centre right (+) or left (−)."),
+                 ("up", "Up", "Moves the dome centre up (+) or down (−)."))
+        for i, (k, lbl, h) in enumerate(names, start=1):
+            tip(ttk.Label(o, text=lbl, width=9), h).grid(row=i, column=0, sticky="w")
+            tip(ttk.Button(o, text="−", width=3, command=lambda k=k: self._dome_nudge(k, -1)), h).grid(row=i, column=1)
+            v = ttk.Label(o, width=9, anchor="e")
+            v.grid(row=i, column=2)
+            self.dm_off_lbl[k] = v
+            tip(ttk.Button(o, text="+", width=3, command=lambda k=k: self._dome_nudge(k, 1)), h).grid(row=i, column=3)
+        tip(ttk.Button(o, text="Reset offsets", command=self._dome_reset),
+            "Sets all three offsets for the current 'Centre on' mode back to 0.").grid(row=4, column=0, sticky="w", pady=6)
+
+        ttk.Label(f, wraplength=780, foreground="#444", text=(
+            "How to use it: show the dome and the alignment lines (centre marks on). On the centre screen the 0/0 "
+            "crossing should sit on the centre mark - if it doesn't, use the fine position. Then look at the "
+            "seams: a line that kinks or steps at a seam means that side view's lateral (step left/right), "
+            "vertical (step up/down) or roll (tilted lines) needs adjusting on the Views tab.")).pack(anchor="w", pady=10)
+
+    def _guess_community(self):
+        try:
+            return dome.community_from_usercfg(usercfg.read_text(self.tuner.cfg_path)) if self.tuner.cfg_path else None
+        except OSError:
+            return None
+
+    def _dome_browse_comm(self):
+        p = filedialog.askdirectory(title="Choose your MSFS Community folder")
+        if p:
+            self.dm_comm.set(p)
+
+    def _dome_install(self):
+        comm = self.dm_comm.get().strip() or self._guess_community()
+        if not comm or not os.path.isdir(comm):
+            messagebox.showwarning("Calibration dome", "Choose your Community folder first.")
+            return
+        radius = max(30.0, min(1000.0, float(self.dm_radius.get())))
+        self.settings["dome"]["community"] = comm
+        self.settings["dome"]["radius"] = radius
+        self._save_settings()
+        try:
+            info = dome.build_package(os.path.join(comm, dome.PACKAGE_NAME), radius)
+        except OSError as e:
+            messagebox.showerror("Calibration dome", f"Couldn't write the package: {e}")
+            return
+        self.dm_pkg.config(text=f"Installed ({info}). Restart the sim so it loads the package.")
+
+    def _dome_pick_dll(self):
+        p = filedialog.askopenfilename(title="Find SimConnect.dll", filetypes=[("SimConnect.dll", "SimConnect.dll")])
+        if p:
+            self.settings["dome"]["simconnect_dll"] = p
+            self._save_settings()
+            messagebox.showinfo("Calibration dome", "Saved. Restart MSFS View Tuner to use this SimConnect.dll.")
+
+    def _dome_opts(self, respawn=False):
+        d = self.settings["dome"]
+        d["source"], d["orientation"] = self.dm_source.get(), self.dm_orient.get()
+        d["mirrored"], d["follow"] = self.dm_mirror.get(), self.dm_follow.get()
+        self._save_settings()
+        self.dome_ctl.command("replace", respawn)
+        self._refresh_dome()
+
+    def _dome_offsets(self):
+        key = "offsets_camera" if self.settings["dome"].get("source") == "camera" and self.dome_ctl.camera_api \
+            else "offsets_aircraft"
+        return self.settings["dome"].setdefault(key, {"forward": 0.0, "right": 0.0, "up": 0.0})
+
+    def _dome_nudge(self, k, sign):
+        o = self._dome_offsets()
+        o[k] = round(o[k] + sign * float(self.dm_step.get()), 3)
+        self._save_settings()
+        self.dome_ctl.command("replace", False)
+        self._refresh_dome()
+
+    def _dome_reset(self):
+        o = self._dome_offsets()
+        o.update(forward=0.0, right=0.0, up=0.0)
+        self._save_settings()
+        self.dome_ctl.command("replace", False)
+        self._refresh_dome()
+
+    def _refresh_dome(self):
+        c = self.dome_ctl
+        if not self.dm_comm.get().strip():
+            self.dm_comm.set(self._guess_community() or "")
+        comm = self.dm_comm.get().strip()
+        if not self.dm_pkg.cget("text").startswith("Installed ("):
+            self.dm_pkg.config(text="Package installed in this Community folder." if dome.is_installed(comm)
+                               else "Package not installed yet.")
+        lines = [f"Status: {c.status}",
+                 f"SimConnect.dll: {c.dll_path or 'not found'}",
+                 "Camera placement: " + ("available (MSFS 2024 SimConnect)" if c.camera_api else
+                                         "not available with this SimConnect.dll - using aircraft position + offsets")]
+        if c.fov is not None:
+            lines.append(f"Cockpit camera field of view reported by the sim: {c.fov:.1f}°")
+        self.dm_conn.config(text="\n".join(lines))
+        self.dm_btn.config(text="Hide dome" if c.visible else "Show dome")
+        self.dm_state.config(text=("Visible - centred on the " + c.source) if c.visible else "Hidden")
+        for k, v in self._dome_offsets().items():
+            if k in self.dm_off_lbl:
+                self.dm_off_lbl[k].config(text=f"{v:+.2f} m")
+        self.tuner.dome_visible = c.visible
+
     def _build_hotkey_tab(self):
         f = ttk.Frame(self.nb, padding=12)
         self.nb.add(f, text="Hotkeys and remote")
@@ -873,7 +1102,8 @@ class App:
                 return
         {"next_window": lambda: t.select(delta=1), "step_up": lambda: t.change_step(1),
          "step_down": lambda: t.change_step(-1), "toggle_overlay": t.request_overlay_toggle,
-         "mirror": t.mirror, "revert": t.revert}.get(action, lambda: None)()
+         "mirror": t.mirror, "revert": t.revert,
+         "toggle_dome": t.request_dome_toggle}.get(action, lambda: None)()
 
     # ------------------------------------------------------------------ periodic refresh
     def _tick(self):
@@ -904,6 +1134,13 @@ class App:
 
             if self.update_msg:
                 self._handle_update_msg()
+
+            if t.dome_requests != self.seen_dome_req:
+                self.seen_dome_req = t.dome_requests
+                self.dome_ctl.toggle()
+            if self.dome_dirty:
+                self.dome_dirty = False
+                self._refresh_dome()
 
             ev = t.event
             if ev and ev[1] != self.last_event_t and self.settings.get("osd", True):
@@ -962,6 +1199,8 @@ class App:
 
     def on_close(self):
         try:
+            self.dome_ctl.stop()
+            self.dome_ctl.join(timeout=1.5)
             self.tuner.persist_session()
             self.hotkeys.stop()
             if self.remote:
