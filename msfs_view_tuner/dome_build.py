@@ -100,7 +100,13 @@ def build_sources(project_dir, radius=DEFAULT_RADIUS):
     return project
 
 
-def compile_package(tool, project, timeout=900):
+def compile_package(tool, project, timeout=900, sim_running=None, progress=None, settle=600, poll=2.0):
+    """Run fspackagetool, then wait for the build to finish.
+
+    MSFS 2024's tool hands the work to a background copy of the sim and can return before that copy
+    has written everything, so after it exits we keep watching the output folder until the package is
+    complete, or the background sim has gone and nothing more is coming (or `settle` seconds pass).
+    """
     """Run fspackagetool on the project. Returns (ok, output_package_dir, log_text)."""
     project_dir = os.path.dirname(project)
     out_pkg = os.path.join(project_dir, "Packages", PACKAGE_NAME)
@@ -121,7 +127,22 @@ def compile_package(tool, project, timeout=900):
                 log += f"\n----- {os.path.relpath(extra, project_dir)} -----\n" + f.read()[-20000:]
         except OSError:
             pass
+    import time
+    start = time.monotonic()
+    quiet_since = None
     ok, why = check_output(out_pkg)
+    while not ok and code == 0 and time.monotonic() - start < settle:
+        busy = bool(sim_running and sim_running())
+        if busy:
+            quiet_since = None
+        elif quiet_since is None:
+            quiet_since = time.monotonic()
+        elif time.monotonic() - quiet_since > 90:
+            break  # the background sim is gone and the output stopped changing
+        if progress:
+            progress(f"The package tool is still building in the background ({int(time.monotonic() - start)} s)…")
+        time.sleep(poll)
+        ok, why = check_output(out_pkg)
     if code != 0:
         ok, why = False, f"fspackagetool exit code {code}"
     if ok and not os.path.isfile(os.path.join(out_pkg, "layout.json")):

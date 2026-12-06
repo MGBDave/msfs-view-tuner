@@ -54,6 +54,37 @@ class SdkProjectTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(dest, "old")))   # old copy replaced
         self.assertTrue(os.path.isfile(os.path.join(dest, "layout.json")))
 
+    @unittest.skipIf(sys.platform == "win32", "uses a shell script as a stand-in for fspackagetool")
+    def test_waits_for_background_build(self):
+        """The 2024 tool exits while its background sim is still writing the package."""
+        import threading
+        import time
+        d = tempfile.mkdtemp()
+        tool = os.path.join(d, "fspackagetool")
+        with open(tool, "w") as f:
+            f.write("#!/bin/sh\necho 'Attached to EXE - waiting for completion.'\n")
+        os.chmod(tool, os.stat(tool).st_mode | stat.S_IEXEC)
+        project = dome_build.build_sources(os.path.join(d, "proj"))
+        out = os.path.join(d, "proj", "Packages", dome.PACKAGE_NAME)
+        sim = {"running": True}
+
+        def background_sim():
+            time.sleep(1.0)
+            for o, _, _ in dome_build.SIMOBJECTS:
+                m = os.path.join(out, "SimObjects", "Misc", o, "model")
+                os.makedirs(m, exist_ok=True)
+                open(os.path.join(m, "mvt_caldome.gltf"), "w").write('{"extensionsUsed":["ASOBO_asset_optimized"]}')
+            time.sleep(0.5)
+            open(os.path.join(out, "manifest.json"), "w").write("{}")
+            sim["running"] = False
+        threading.Thread(target=background_sim, daemon=True).start()
+        msgs = []
+        ok, out_pkg, log = dome_build.compile_package(tool, project, sim_running=lambda: sim["running"],
+                                                      progress=msgs.append, settle=20, poll=0.1)
+        self.assertTrue(ok, log)
+        self.assertTrue(msgs)
+        self.assertTrue(os.path.isfile(os.path.join(out_pkg, "layout.json")))
+
     def test_uncompiled_output_rejected(self):
         d = tempfile.mkdtemp()
         out = os.path.join(d, "pkg")

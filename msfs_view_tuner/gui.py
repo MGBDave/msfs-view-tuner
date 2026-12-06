@@ -1132,7 +1132,9 @@ class App:
                     return
                 self.dm_build_progress = "Compiling with the MSFS SDK package tool - this can take a few minutes…"
                 project = dome_build.build_sources(build_dir, radius)
-                ok, out_pkg, log = dome_build.compile_package(tool, project)
+                ok, out_pkg, log = dome_build.compile_package(
+                    tool, project, sim_running=self.tuner.sim_running,
+                    progress=lambda m: setattr(self, "dm_build_progress", m))
                 with open(self.dome_build_log, "w", encoding="utf-8") as f:
                     f.write(f"tool: {tool}\nproject: {project}\n\n{log}")
                 if ok:
