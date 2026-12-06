@@ -222,6 +222,32 @@ class TunerTests(unittest.TestCase):
         self.assertAlmostEqual(self.t.view(0).values[1], 91.4 + 800 * 0.1, places=2)
 
 
+class PhantomWindowTests(unittest.TestCase):
+    def test_leftover_window_is_hidden(self):
+        d = tempfile.mkdtemp()
+        cfg = os.path.join(d, "Microsoft.Limitless_8wekyb3d8bbwe", "UserCfg.opt")
+        os.makedirs(os.path.dirname(cfg))
+        extra = ("\tWindowCustom2.PosX 7680\r\n\tWindowCustom2.PosY 0\r\n"
+                 "\tWindowCustom2.CameraDegRotationAdd 0.000000 45.000000 0.000000\r\n"
+                 "\tWindowCustom3.WindowActive 0\r\n")
+        with open(cfg, "w", newline="") as f:
+            f.write(CFG.replace("}\r\n", extra + "}\r\n"))
+        t = core.Tuner(link=FakeLink(), ddir=d)
+        t.load_cfg(cfg)
+        self.assertEqual([v.idx for v in t.views], [0, 1, 2])   # stub WindowCustom3 ignored
+        orig = memscan.find_pid
+        memscan.find_pid = lambda names: (1, "FlightSimulator2024.exe")
+        try:
+            t.attach()
+        finally:
+            memscan.find_pid = orig
+        self.assertEqual([v.idx for v in t.views], [0, 1])       # WindowCustom2 not in the sim -> hidden
+        self.assertIn(2, [v.idx for v in t.hidden])
+        self.assertNotIn("not found", t.status)
+        t.select(delta=1); t.select(delta=1)
+        self.assertIn(t.selected_idx(), (0, 1))
+
+
 class MiscTests(unittest.TestCase):
     def test_hotkeys(self):
         self.assertEqual(win32.parse_hotkey("ctrl+alt+num4"), (0x3, 0x64))

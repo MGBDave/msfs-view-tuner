@@ -45,6 +45,7 @@ class Tuner:
         self.link = link if link is not None else memscan.SimLink(os.path.join(self.ddir, "cache.json"))
         self.lock = threading.RLock()
         self.views: list[View] = []
+        self.hidden: list[View] = []   # in UserCfg.opt but inactive or not present in the running sim
         self.selected = 0
         self.step_i = STEPS.index(0.1)
         self.version = 0
@@ -96,16 +97,18 @@ class Tuner:
             self.cfg_path, self.cfg_label = path, label
             self.exe_names = [exe] + [e for e in ("FlightSimulator2024.exe", "FlightSimulator.exe") if e != exe]
             old = {v.idx: v for v in self.views}
-            self.views = []
+            self.views, self.hidden = [], []
             for w in wins:
                 vals = list(w.triple)
                 v = View(w.idx, w, vals, list(vals))
                 if w.idx in old and old[w.idx].linked:
                     v.addrs = old[w.idx].addrs
                     v.values = list(old[w.idx].values)
-                self.views.append(v)
+                (self.views if w.active and w.has_geometry else self.hidden).append(v)
             self.selected = min(self.selected, max(0, len(self.views) - 1))
-            self.status = f"Loaded {len(wins)} render window(s) from {label}"
+            self.status = f"Loaded {len(self.views)} render window(s) from {label}"
+            if self.hidden:
+                self.status += f" ({len(self.hidden)} inactive entry/entries ignored)"
             self._bump()
             return True
 
@@ -148,7 +151,7 @@ class Tuner:
                 self.link.attach(pid, exe)
             targets = []
             with self.lock:
-                for v in self.views:
+                for v in self.views + self.hidden:
                     triples = [tuple(v.cfg.triple), tuple(v.values)]
                     last = self.session.get(str(v.idx))
                     if last:
@@ -163,17 +166,31 @@ class Tuner:
             res = self.link.locate(targets, deep=deep, progress=prog, cancel=cancel)
             with self.lock:
                 n = 0
-                for v in self.views:
+                for v in self.views + self.hidden:
                     v.addrs = res.get(v.idx, [])
                     if v.addrs:
                         n += 1
                         live = self.link.read_triple(v.addrs[0])
                         if memscan.plausible(live):
                             v.values = [round(x, 4) for x in live]
-                miss = [v.name for v in self.views if v.cfg.active and not v.linked]
+                # An entry the running sim doesn't have (while others link fine) is a leftover from a
+                # removed render window: hide it rather than show it as "not linked".
+                if n and any(not v.linked for v in self.views):
+                    gone = [v for v in self.views if not v.linked]
+                    self.views = [v for v in self.views if v.linked]
+                    self.hidden += gone
+                    self.selected = min(self.selected, max(0, len(self.views) - 1))
+                back = [v for v in self.hidden if v.linked]
+                if back:
+                    self.hidden = [v for v in self.hidden if not v.linked]
+                    self.views = sorted(self.views + back, key=lambda v: v.idx)
+                miss = [v.name for v in self.views if not v.linked]
                 self.status = f"Attached to {exe} (PID {pid}) - {n}/{len(self.views)} window(s) linked"
                 if miss:
                     self.status += f"; not found: {', '.join(miss)}" + ("" if deep else " (try Deep scan)")
+                if self.hidden:
+                    self.status += (f"; hidden {', '.join(v.name for v in self.hidden)} "
+                                    "(in UserCfg.opt but not in the running sim)")
         except PermissionError as e:
             self.status = str(e)
         except Exception as e:  # keep the GUI alive whatever happens

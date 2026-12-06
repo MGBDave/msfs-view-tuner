@@ -71,6 +71,11 @@ class WindowCfg:
         return self.raw.get("WindowActive", "1").strip() not in ("0", "false", "False")
 
     @property
+    def has_geometry(self) -> bool:
+        """A real render window entry has a position or a rotation; bare stubs are leftovers."""
+        return any(k in self.raw for k in ("PosX", "PosY", "CameraDegRotationAdd", "Resolution"))
+
+    @property
     def triple(self) -> tuple:
         parts = self.raw.get("CameraDegRotationAdd", "0 0 0").split()
         vals = []

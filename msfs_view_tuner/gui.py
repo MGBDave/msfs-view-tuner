@@ -426,6 +426,14 @@ class App:
             tip(ttk.Button(tools, text="Mirror to other side", command=lambda i=v.idx: self.tuner.mirror(i)),
                 "Copies this window to the window on the opposite side: same vertical, lateral and roll "
                 "flipped. Tune one side, then mirror it (Ctrl+Alt+Num*).").pack(side="left")
+        if self.tuner.hidden:
+            names = ", ".join(v.name for v in self.tuner.hidden)
+            tip(ttk.Label(self.views_frame, foreground="#777", padding=(8, 4), text=(
+                f"Hidden: {names} - listed in UserCfg.opt but inactive or not present in the running sim "
+                "(usually a render window you removed). It reappears if the sim has it again.")),
+                "The sim keeps settings for render windows you've deleted. They're hidden so hotkeys, Mirror "
+                "and the remote only act on windows that really exist. Press Attach / Rescan after adding a "
+                "window in the sim.").pack(anchor="w")
 
     def _entry_set(self, idx, axis, sv):
         try:
@@ -464,7 +472,7 @@ class App:
             "Draws a short vertical line in the middle of each monitor.").grid(row=4, column=0, sticky="w")
         tip(ttk.Checkbutton(f, text="Dashed lines at each monitor's left/right edge", variable=self.ov_edges),
             "Marks the edges of each picture, which helps you see the seams where the bezels are.").grid(row=5, column=0, sticky="w")
-        tip(ttk.Button(f, text="Apply && show", command=self._apply_overlay),
+        tip(ttk.Button(f, text="Apply and show", command=self._apply_overlay),
             "Saves these settings and redraws the lines. Hide them again with the 'Alignment lines' "
             "button or Ctrl+Alt+Num0.").grid(row=6, column=0, sticky="w", pady=10)
 
@@ -675,7 +683,7 @@ class App:
 
     def _build_hotkey_tab(self):
         f = ttk.Frame(self.nb, padding=12)
-        self.nb.add(f, text="Hotkeys && remote")
+        self.nb.add(f, text="Hotkeys and remote")
         self.hk_frame = f
 
     def _fill_hotkey_tab(self):
@@ -724,16 +732,19 @@ class App:
         u = ttk.Frame(f)
         u.pack(anchor="w", pady=4)
         ttk.Label(u, text="When a new release is out:").pack(side="left")
-        self.upd_mode = tk.StringVar(value={"auto": "Install automatically at start-up", "notify": "Just tell me",
-                                            "off": "Don't check"}[self.settings["update"].get("mode", "auto")])
+        mode = "off" if self.settings["update"].get("mode") == "off" else "auto"
+        self.upd_mode = tk.StringVar(value={"auto": "Check at start-up, install and restart",
+                                            "off": "Don't check automatically"}[mode])
         cb = tip(ttk.Combobox(u, textvariable=self.upd_mode, state="readonly", width=34,
-                              values=["Install automatically at start-up", "Just tell me", "Don't check"]),
-                 "What to do when GitHub has a newer release. 'Install automatically' checks a few seconds after "
-                 "start-up, installs and restarts. 'Just tell me' shows a banner with an install button.")
+                              values=["Check at start-up, install and restart", "Don't check automatically"]),
+                 "Whether to look for a newer release a few seconds after start-up. Whenever a check finds one "
+                 "(automatic or 'Check now'), it is installed and the tool restarts by itself. Your settings, "
+                 "presets and the sim's live view values are kept.")
         cb.pack(side="left", padx=6)
         cb.bind("<<ComboboxSelected>>", self._upd_mode_changed)
         tip(ttk.Button(u, text="Check now", command=lambda: self.check_updates(manual=True)),
-            "Asks GitHub for the latest release now. If there's a newer one, a banner offers to install it.").pack(side="left")
+            "Asks GitHub for the latest release now. If there's a newer one it is installed and the tool "
+            "restarts by itself.").pack(side="left")
         self.upd_status = ttk.Label(f, text="", foreground="#555")
         self.upd_status.pack(anchor="w")
 
@@ -763,8 +774,8 @@ class App:
 
     # ------------------------------------------------------------------ updates
     def _upd_mode_changed(self, _e=None):
-        self.settings["update"]["mode"] = {"Install automatically at start-up": "auto", "Just tell me": "notify",
-                                           "Don't check": "off"}[self.upd_mode.get()]
+        self.settings["update"]["mode"] = {"Check at start-up, install and restart": "auto",
+                                           "Don't check automatically": "off"}[self.upd_mode.get()]
         self._save_settings()
 
     def _updater(self):
@@ -781,10 +792,9 @@ class App:
             if not rel:
                 self.update_msg = ("status", f"Up to date ({__version__}).")
                 return
-            if not manual and self.settings["update"].get("mode") == "auto":
-                self._do_install(rel)
-            else:
-                self.update_msg = ("available", rel)
+            # any check that finds a newer release installs it and restarts straight away
+            self.update_msg = ("status", f"Installing {rel['tag']}…")
+            self._do_install(rel)
         threading.Thread(target=run, daemon=True).start()
 
     def install_update(self):
@@ -909,7 +919,7 @@ class App:
 
     def _sync(self):
         t = self.tuner
-        sig = tuple(v.idx for v in t.views)
+        sig = (tuple(v.idx for v in t.views), tuple(v.idx for v in t.hidden))
         if sig != self.views_sig:
             self.views_sig = sig
             self._build_views()

@@ -11,7 +11,7 @@ Built for wrap-around multi-monitor cockpits: you nudge the side views with hotk
 - **Global hotkeys** that work while the sim has focus. Hold a key to sweep smoothly.
 - **On-screen readout.** A small display on the monitor being adjusted shows the window, axis and value. It never takes focus from the sim.
 - **Alignment lines.** Click-through reference lines drawn across every monitor (horizontal lines, centre marks, edge marks) for checking that the horizon and runway edges run straight across bezels.
-- **Tablet/phone remote.** A web page with big buttons, so you can tune from the seat with no keyboard. Turn on "Allow other devices on my network" in *Hotkeys & remote*.
+- **Tablet/phone remote.** A web page with big buttons, so you can tune from the seat with no keyboard. Turn on "Allow other devices on my network" in *Hotkeys and remote*.
 - **Mirror.** Copies one side's settings to the opposite window, with lateral and roll negated.
 - **Presets.** Saves and recalls whole layouts, for example per aircraft or per seat position.
 - **Geometry helper.** Works out starting values from screen widths, eye distance and wrap angle, all in millimetres.
@@ -40,7 +40,7 @@ Change them in `%APPDATA%\MSFSViewTuner\settings.json`, then restart the tool. A
 
 ## Updates
 
-The tool checks GitHub for a newer release a few seconds after it starts. By default it installs the update and restarts itself. You can change this to "Just tell me" or "Don't check" under *Hotkeys & remote → Updates*, where there is also a *Check now* button.
+The tool checks GitHub for a newer release a few seconds after it starts. Whenever a check finds one, from start-up or from *Check now* under *Hotkeys and remote → Updates*, it installs the update and restarts itself. The start-up check can be turned off there.
 
 - **exe:** downloads the new `MSFSViewTuner.exe`, checks its SHA-256, swaps it in place and restarts.
 - **From source:** a git clone gets `git pull`; a plain unzipped folder gets the release's source unpacked over it.
