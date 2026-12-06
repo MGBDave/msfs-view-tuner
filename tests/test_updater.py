@@ -20,6 +20,18 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(updater.parse_version("v1.2.3-beta"), (1, 2, 3))
 
 
+class RestartEnvTests(unittest.TestCase):
+    def test_fresh_env_drops_pyinstaller_state(self):
+        env = updater.fresh_env({"PATH": "x", "_MEIPASS2": "C:/Temp/_MEI1", "_PYI_ARCHIVE_FILE": "a",
+                                 "_PYI_APPLICATION_HOME_DIR": "C:/Temp/_MEI1", "_PYI_PARENT_PROCESS_LEVEL": "1",
+                                 "TCL_LIBRARY": "C:/Temp/_MEI1/_tcl_data", "TK_LIBRARY": "C:/Temp/_MEI1/_tk_data"})
+        self.assertEqual(env["PATH"], "x")
+        self.assertEqual(env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+        for k in ("_MEIPASS2", "_PYI_ARCHIVE_FILE", "_PYI_APPLICATION_HOME_DIR", "_PYI_PARENT_PROCESS_LEVEL",
+                  "TCL_LIBRARY", "TK_LIBRARY"):
+            self.assertNotIn(k, env)
+
+
 class FakeUpdater(updater.Updater):
     def __init__(self, files):
         super().__init__()

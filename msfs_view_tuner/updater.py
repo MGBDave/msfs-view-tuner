@@ -176,10 +176,53 @@ def cleanup_old_exe():
             pass
 
 
-def restart():
+# Variables a PyInstaller one-file exe sets for itself. A child started with them still set thinks it
+# is part of the old process and looks for its Tcl/Tk files in the old copy's temp folder, which is
+# deleted as soon as the old copy exits ("Can't find a usable init.tcl").
+_PYI_VARS = ("_MEIPASS2", "_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL",
+             "_PYI_SPLASH_IPC", "TCL_LIBRARY", "TK_LIBRARY")
+
+
+def fresh_env(env=None):
+    """Environment for starting a brand-new, independent copy of the app."""
+    env = dict(os.environ if env is None else env)
+    for k in _PYI_VARS:
+        env.pop(k, None)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # PyInstaller 6+: treat the child as a fresh launch
+    return env
+
+
+def restart(args=None):
     """Start a fresh copy of the app (same elevation) and let the caller exit."""
-    args = [a for a in sys.argv[1:] if a != "--after-update"] + ["--after-update"]
+    if args is None:
+        args = [a for a in sys.argv[1:] if a != "--after-update"] + ["--after-update"]
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     if frozen():
-        subprocess.Popen([sys.executable] + args, close_fds=True)
+        subprocess.Popen([sys.executable] + args, close_fds=True, env=fresh_env(), creationflags=flags)
     else:
-        subprocess.Popen([sys.executable, "-m", "msfs_view_tuner"] + args, cwd=source_root(), close_fds=True)
+        subprocess.Popen([sys.executable, "-m", "msfs_view_tuner"] + args, cwd=source_root(), close_fds=True,
+                         env=fresh_env(), creationflags=flags)
+
+
+def selftest(marker, stage):
+    """Release check: restart the exe the way the updater does and make sure the new copy can start Tk.
+
+    parent: launches the child exactly like restart() and exits (its temp folder is then deleted).
+    child:  waits for the parent to be gone, starts Tk, and writes "ok" to `marker`.
+    """
+    import time
+    if stage == "parent":
+        restart(["--selftest", marker, "child"])
+        return
+    time.sleep(4)
+    try:
+        import tkinter
+        root = tkinter.Tk()
+        root.destroy()
+        result = "ok"
+    except Exception as e:  # pragma: no cover - reported through the marker file
+        result = f"fail: {e}"
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write(result)

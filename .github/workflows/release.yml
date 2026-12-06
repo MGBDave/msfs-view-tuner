@@ -73,6 +73,17 @@ jobs:
           python -m pip install --upgrade pyinstaller
           python -m PyInstaller --noconfirm --onefile --windowed --uac-admin --name MSFSViewTuner launcher.py
 
+      - name: Self-restart check (the updater's restart must start a working copy)
+        shell: pwsh
+        run: |
+          $m = Join-Path $env:RUNNER_TEMP "restart-ok.txt"
+          Start-Process -FilePath dist/MSFSViewTuner.exe -ArgumentList "--selftest", "`"$m`"", "parent" -Wait
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $m); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path $m)) { throw "Restarted copy never reported back (probably stuck on an error dialog)" }
+          $r = Get-Content $m -Raw
+          Write-Host "Restarted copy says: $r"
+          if ($r -ne "ok") { throw "Restarted copy failed: $r" }
+
       - name: Checksum
         shell: pwsh
         run: |

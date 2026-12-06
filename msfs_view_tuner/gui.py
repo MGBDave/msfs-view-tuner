@@ -1338,6 +1338,10 @@ class App:
 
 def main():
     import sys
+    if "--selftest" in sys.argv:  # used by the release workflow, see updater.selftest
+        i = sys.argv.index("--selftest")
+        updater.selftest(sys.argv[i + 1], sys.argv[i + 2])
+        return
     if "--after-update" in sys.argv:
         time.sleep(2)  # let the old copy release its hotkeys and remote port
     win32.set_dpi_aware()
