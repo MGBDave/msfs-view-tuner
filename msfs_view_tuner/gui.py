@@ -34,6 +34,37 @@ DEFAULT_SETTINGS = {
     "auto_attach": True,
 }
 
+AXIS_HELP = {
+    "vertical": "Tilts this view up (+) or down (−) in degrees. Use it if the horizon on this screen sits "
+                "higher or lower than on the centre screen.",
+    "lateral": "Turns this view left (−) or right (+) in degrees. This is the main setting for a wrap: the "
+               "right screen is typically around +45 to +90, the left one the same value negative.",
+    "roll": "Rotates this view clockwise (+) or anticlockwise (−) in degrees. Use small values if the "
+            "horizon is level on the centre screen but slopes on this one.",
+}
+HOTKEY_FOR = {"vertical": ("Ctrl+Alt+Num2", "Ctrl+Alt+Num8"), "lateral": ("Ctrl+Alt+Num4", "Ctrl+Alt+Num6"),
+              "roll": ("Ctrl+Alt+Num7", "Ctrl+Alt+Num9")}
+
+GEOMETRY_DEFAULTS = {"eye": 1500.0, "cw": 1430.0, "sw": 1430.0, "wrap": 45.0, "gap": 30.0}
+GEOMETRY_FIELDS = (
+    ("eye", "Eye to centre screen", "mm",
+     "Straight-line distance from your eyes (normal seated position) to the centre screen's surface, "
+     "measured at right angles to the screen. Typically 1000-2000 mm in a full cockpit."),
+    ("cw", "Centre screen picture width", "mm",
+     "Width of the lit picture area of the centre screen, not including the bezel. "
+     "A 65\" 16:9 TV is about 1430 mm, a 75\" about 1650 mm."),
+    ("sw", "Side screen picture width", "mm",
+     "Width of the lit picture area of each side screen, not including the bezel. "
+     "Same as the centre width if all three screens are the same model."),
+    ("wrap", "Side screen wrap angle", "°",
+     "How far each side screen is turned in towards you from flat. 0° = all three screens in one flat line; "
+     "90° = side screens at right angles to the centre one. Measure with an angle finder or work it out from "
+     "the gap between the far screen edges."),
+    ("gap", "Gap between pictures", "mm",
+     "Distance from the edge of the centre picture to the edge of the side picture where they meet: both "
+     "bezels plus any space between the screens."),
+)
+
 HOTKEY_HELP = {
     "lateral-": "Turn selected view left", "lateral+": "Turn selected view right",
     "vertical+": "Tilt view up", "vertical-": "Tilt view down",
@@ -60,6 +91,55 @@ def load_settings(ddir):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=2)
     return s, path
+
+
+class Tooltip:
+    """Hover help for a widget: appears after a short delay, follows nothing, never takes focus."""
+
+    def __init__(self, widget, text, delay=450):
+        self.widget, self.text, self.delay = widget, text, delay
+        self.tip = self.job = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _e=None):
+        self._cancel()
+        self.job = self.widget.after(self.delay, self._show)
+
+    def _cancel(self):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+
+    def _show(self):
+        if self.tip or not self.text:
+            return
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        self.tip = tw = tk.Toplevel(self.widget)
+        tw.overrideredirect(True)
+        tw.attributes("-topmost", True)
+        tk.Label(tw, text=self.text, justify="left", wraplength=380, bg="#ffffe6", fg="#222",
+                 relief="solid", borderwidth=1, padx=8, pady=5, font=("Segoe UI", 9)).pack()
+        tw.update_idletasks()
+        # keep it on the same screen as the widget
+        sw = self.widget.winfo_screenwidth() + self.widget.winfo_vrootx()
+        if x + tw.winfo_width() > sw:
+            x = max(0, sw - tw.winfo_width() - 8)
+        tw.geometry(f"+{x}+{y}")
+
+    def _hide(self, _e=None):
+        self._cancel()
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
+def tip(widget, text):
+    """Attach a tooltip and return the widget, so it can wrap widget creation inline."""
+    Tooltip(widget, text)
+    return widget
 
 
 class OSD:
@@ -209,28 +289,45 @@ class App:
             bar.pack(fill="x", pady=(0, 6))
             tk.Label(bar, bg="#fff3cd", text="Not running as administrator - the sim's memory may not be "
                                              "writable.").pack(side="left", padx=6, pady=4)
-            ttk.Button(bar, text="Restart as administrator", command=self._elevate).pack(side="right", padx=4, pady=2)
+            tip(ttk.Button(bar, text="Restart as administrator", command=self._elevate),
+                "Closes this copy and starts it again with administrator rights, which are needed to change "
+                "the views inside the running sim.").pack(side="right", padx=4, pady=2)
 
         self.upd_bar = tk.Frame(top, bg="#d7ecff")
         self.upd_lbl = tk.Label(self.upd_bar, bg="#d7ecff", text="")
         self.upd_lbl.pack(side="left", padx=6, pady=4)
-        self.upd_btn = ttk.Button(self.upd_bar, text="Install and restart", command=self.install_update)
+        self.upd_btn = tip(ttk.Button(self.upd_bar, text="Install and restart", command=self.install_update),
+                           "Downloads the new version, checks it, replaces this program and restarts it. "
+                           "Your settings and presets are kept.")
         self.upd_btn.pack(side="right", padx=4, pady=2)
         self.upd_rel = None
 
         bar = ttk.Frame(top)
         bar.pack(fill="x")
         self.top_bar = bar
-        ttk.Button(bar, text="Attach / Rescan", command=self.attach).pack(side="left")
-        ttk.Button(bar, text="Deep scan", command=lambda: self.attach(deep=True)).pack(side="left", padx=4)
-        ttk.Button(bar, text="Reload UserCfg", command=self.reload_cfg).pack(side="left")
-        ttk.Button(bar, text="Open UserCfg...", command=self.open_cfg).pack(side="left", padx=4)
-        ttk.Button(bar, text="Save to UserCfg.opt", command=self.save_cfg).pack(side="left")
+        tip(ttk.Button(bar, text="Attach / Rescan", command=self.attach),
+            "Finds the running sim and links each render window so changes show up live. "
+            "Press again if a window shows 'not linked' or after restarting the sim.").pack(side="left")
+        tip(ttk.Button(bar, text="Deep scan", command=lambda: self.attach(deep=True)),
+            "Slow, thorough search of all the sim's memory. Use only if Attach / Rescan leaves a "
+            "window 'not linked'. Can take a minute or more.").pack(side="left", padx=4)
+        tip(ttk.Button(bar, text="Reload UserCfg", command=self.reload_cfg),
+            "Re-reads the render windows from UserCfg.opt, e.g. after adding or removing a window in the "
+            "sim (open and close the sim's Multi Window panel first so it saves them).").pack(side="left")
+        tip(ttk.Button(bar, text="Open UserCfg...", command=self.open_cfg),
+            "Pick a UserCfg.opt by hand if the tool didn't find the right one automatically.").pack(side="left", padx=4)
+        tip(ttk.Button(bar, text="Save to UserCfg.opt", command=self.save_cfg),
+            "Writes the current values into UserCfg.opt (a backup is made first). Only works with the sim "
+            "closed - while it runs, the sim saves the live values itself when it exits.").pack(side="left")
         ttk.Label(bar, text="Step°").pack(side="left", padx=(16, 4))
-        cb = ttk.Combobox(bar, width=6, state="readonly", textvariable=self.step_var, values=[str(s) for s in STEPS])
+        cb = tip(ttk.Combobox(bar, width=6, state="readonly", textvariable=self.step_var, values=[str(s) for s in STEPS]),
+                 "How many degrees each − / + press (or hotkey press) moves a view. "
+                 "The −− / ++ buttons move 10 steps. Ctrl+Alt+Num+ / Num− change it from the cockpit.")
         cb.pack(side="left")
         cb.bind("<<ComboboxSelected>>", lambda e: self.tuner.set_step(float(self.step_var.get())))
-        self.overlay_btn = ttk.Button(bar, text="Alignment lines", command=self.tuner.request_overlay_toggle)
+        self.overlay_btn = tip(ttk.Button(bar, text="Alignment lines", command=self.tuner.request_overlay_toggle),
+                               "Shows or hides reference lines drawn across every monitor (Ctrl+Alt+Num0). "
+                               "Set them up on the 'Alignment lines' tab.")
         self.overlay_btn.pack(side="right")
 
         self.cfg_lbl = ttk.Label(top, foreground="#666")
@@ -283,8 +380,10 @@ class App:
             lf.pack(fill="x", padx=6, pady=6)
             head = ttk.Frame(lf)
             head.pack(fill="x")
-            ttk.Radiobutton(head, text=v.name, value=v.idx, variable=self.sel_var,
-                            command=lambda i=v.idx: self.tuner.select(idx=i)).pack(side="left")
+            tip(ttk.Radiobutton(head, text=v.name, value=v.idx, variable=self.sel_var,
+                                command=lambda i=v.idx: self.tuner.select(idx=i)),
+                f"Makes {v.name} the one the hotkeys adjust (Ctrl+Alt+Num5 cycles windows). "
+                f"{v.name} in the sim's Multi Window menu = WindowCustom{v.idx} in UserCfg.opt.").pack(side="left")
             info = ttk.Label(head, foreground="#666")
             info.pack(side="left", padx=10)
             self.headers[v.idx] = info
@@ -292,21 +391,26 @@ class App:
                 lo, hi = LIMITS[a]
                 row = ttk.Frame(lf)
                 row.pack(fill="x", pady=2)
-                ttk.Label(row, text=AXIS_LABEL[a], width=16).pack(side="left")
+                tip(ttk.Label(row, text=AXIS_LABEL[a], width=16), AXIS_HELP[a]).pack(side="left")
                 dv = tk.DoubleVar(value=v.values[AXES.index(a)])
                 sv = tk.StringVar(value=f"{v.values[AXES.index(a)]:.3f}")
                 for txt, d, m in (("−−", -1, 10), ("−", -1, 1)):
-                    ttk.Button(row, text=txt, width=3,
-                               command=lambda i=v.idx, ax=a, d=d, m=m: self.tuner.nudge(ax, d, idx=i, mult=m)
-                               ).pack(side="left")
-                sc = ttk.Scale(row, from_=lo, to=hi, variable=dv,
-                               command=lambda val, i=v.idx, ax=a: self.tuner.set_value(i, ax, float(val)))
+                    tip(ttk.Button(row, text=txt, width=3,
+                                   command=lambda i=v.idx, ax=a, d=d, m=m: self.tuner.nudge(ax, d, idx=i, mult=m)),
+                        f"Decrease by {'10 steps' if m == 10 else 'one step'} (step size is set at the top). "
+                        f"Hotkey: {HOTKEY_FOR[a][0]}" + ("" if m == 1 else " with a bigger step")).pack(side="left")
+                sc = tip(ttk.Scale(row, from_=lo, to=hi, variable=dv,
+                                   command=lambda val, i=v.idx, ax=a: self.tuner.set_value(i, ax, float(val))),
+                         f"Drag for big moves ({lo:g}° to {hi:g}°). The view updates live as you drag. "
+                         "Use the buttons, hotkeys or the number box for fine adjustment.")
                 sc.pack(side="left", fill="x", expand=True, padx=6)
                 for txt, d, m in (("+", 1, 1), ("++", 1, 10)):
-                    ttk.Button(row, text=txt, width=3,
-                               command=lambda i=v.idx, ax=a, d=d, m=m: self.tuner.nudge(ax, d, idx=i, mult=m)
-                               ).pack(side="left")
-                ent = ttk.Entry(row, textvariable=sv, width=10, justify="right")
+                    tip(ttk.Button(row, text=txt, width=3,
+                                   command=lambda i=v.idx, ax=a, d=d, m=m: self.tuner.nudge(ax, d, idx=i, mult=m)),
+                        f"Increase by {'10 steps' if m == 10 else 'one step'} (step size is set at the top). "
+                        f"Hotkey: {HOTKEY_FOR[a][1]}" + ("" if m == 1 else " with a bigger step")).pack(side="left")
+                ent = tip(ttk.Entry(row, textvariable=sv, width=10, justify="right"),
+                          f"Type an exact value in degrees and press Enter. Range {lo:g}° to {hi:g}°.")
                 ent.pack(side="left", padx=(8, 0))
                 ent.bind("<Return>", lambda e, i=v.idx, ax=a, s=sv: self._entry_set(i, ax, s))
                 ent.bind("<FocusOut>", lambda e, i=v.idx, ax=a, s=sv: self._entry_set(i, ax, s))
@@ -314,10 +418,14 @@ class App:
                 self.rows[(v.idx, a)] = (dv, sv, ent)
             tools = ttk.Frame(lf)
             tools.pack(fill="x", pady=(4, 0))
-            ttk.Button(tools, text="Revert", command=lambda i=v.idx: self.tuner.revert(i)).pack(side="left")
-            ttk.Button(tools, text="Zero roll",
-                       command=lambda i=v.idx: self.tuner.set_value(i, "roll", 0.0)).pack(side="left", padx=4)
-            ttk.Button(tools, text="Mirror to other side", command=lambda i=v.idx: self.tuner.mirror(i)).pack(side="left")
+            tip(ttk.Button(tools, text="Revert", command=lambda i=v.idx: self.tuner.revert(i)),
+                "Puts this window back to the values it had when they were loaded from UserCfg.opt "
+                "(Ctrl+Alt+Num. for the selected window).").pack(side="left")
+            tip(ttk.Button(tools, text="Zero roll", command=lambda i=v.idx: self.tuner.set_value(i, "roll", 0.0)),
+                "Sets roll back to 0°, so the view is level again.").pack(side="left", padx=4)
+            tip(ttk.Button(tools, text="Mirror to other side", command=lambda i=v.idx: self.tuner.mirror(i)),
+                "Copies this window to the window on the opposite side: same vertical, lateral and roll "
+                "flipped. Tune one side, then mirror it (Ctrl+Alt+Num*).").pack(side="left")
 
     def _entry_set(self, idx, axis, sv):
         try:
@@ -339,15 +447,26 @@ class App:
             "the horizon, a runway edge or the glareshield line runs straight across the bezels while you nudge "
             "the side views. Works over borderless/windowed views; exclusive full screen hides overlays.")
                   ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
-        rows = [("Horizontal lines at (% of screen height, comma separated)", ttk.Entry(f, textvariable=self.ov_lines, width=24)),
-                ("Colour", ttk.Entry(f, textvariable=self.ov_color, width=12)),
-                ("Line width (px)", ttk.Spinbox(f, from_=1, to=10, textvariable=self.ov_width, width=6))]
+        rows = [("Horizontal lines at (% of screen height, comma separated)",
+                 tip(ttk.Entry(f, textvariable=self.ov_lines, width=24),
+                     "Where to draw horizontal lines, as a percentage of each monitor's height from the top. "
+                     "50 = middle. Several are allowed, e.g. 35, 50, 65. Every monitor gets lines at the "
+                     "same percentages, so identical screens mounted level get one continuous line.")),
+                ("Colour", tip(ttk.Entry(f, textvariable=self.ov_color, width=12),
+                               "Line colour as a hex code (#00ff66 = bright green) or a name such as red, "
+                               "yellow or magenta. Pick one that stands out against sky and terrain.")),
+                ("Line width (px)", tip(ttk.Spinbox(f, from_=1, to=10, textvariable=self.ov_width, width=6),
+                                        "Thickness of the lines in screen pixels (1-10)."))]
         for r, (lbl, w) in enumerate(rows, start=1):
             ttk.Label(f, text=lbl).grid(row=r, column=0, sticky="w", pady=3)
             w.grid(row=r, column=1, sticky="w")
-        ttk.Checkbutton(f, text="Centre mark on each monitor", variable=self.ov_centre).grid(row=4, column=0, sticky="w")
-        ttk.Checkbutton(f, text="Dashed lines at each monitor's left/right edge", variable=self.ov_edges).grid(row=5, column=0, sticky="w")
-        ttk.Button(f, text="Apply && show", command=self._apply_overlay).grid(row=6, column=0, sticky="w", pady=10)
+        tip(ttk.Checkbutton(f, text="Centre mark on each monitor", variable=self.ov_centre),
+            "Draws a short vertical line in the middle of each monitor.").grid(row=4, column=0, sticky="w")
+        tip(ttk.Checkbutton(f, text="Dashed lines at each monitor's left/right edge", variable=self.ov_edges),
+            "Marks the edges of each picture, which helps you see the seams where the bezels are.").grid(row=5, column=0, sticky="w")
+        tip(ttk.Button(f, text="Apply && show", command=self._apply_overlay),
+            "Saves these settings and redraws the lines. Hide them again with the 'Alignment lines' "
+            "button or Ctrl+Alt+Num0.").grid(row=6, column=0, sticky="w", pady=10)
 
     def _apply_overlay(self):
         self.settings["overlay"] = {"lines": self.ov_lines.get(), "color": self.ov_color.get(),
@@ -369,24 +488,35 @@ class App:
         for c, wd in zip(cols, (300, 70, 70, 70, 70, 140)):
             self.wtree.heading(c, text=c.title())
             self.wtree.column(c, width=wd, anchor="w")
+        tip(self.wtree, "Visible windows belonging to the sim, with position and size in screen pixels and the "
+                        "monitor each one is on. Click one to select it.")
         self.wtree.pack(fill="x", pady=8)
         b = ttk.Frame(f)
         b.pack(fill="x")
-        ttk.Button(b, text="Refresh", command=self._refresh_windows).pack(side="left")
+        tip(ttk.Button(b, text="Refresh", command=self._refresh_windows),
+            "Re-reads the sim's windows and the monitor list.").pack(side="left")
         ttk.Label(b, text="Monitor").pack(side="left", padx=(16, 4))
         self.mon_var = tk.StringVar()
-        self.mon_cb = ttk.Combobox(b, textvariable=self.mon_var, state="readonly", width=34)
+        self.mon_cb = tip(ttk.Combobox(b, textvariable=self.mon_var, state="readonly", width=34),
+                          "The monitor to snap the selected window onto, with its resolution and position "
+                          "on the Windows desktop.")
         self.mon_cb.pack(side="left")
-        ttk.Button(b, text="Fill monitor (borderless)", command=self._fill_monitor).pack(side="left", padx=6)
+        tip(ttk.Button(b, text="Fill monitor (borderless)", command=self._fill_monitor),
+            "Removes the selected window's title bar and border and sizes it to exactly cover the chosen "
+            "monitor.").pack(side="left", padx=6)
         n = ttk.Frame(f)
         n.pack(fill="x", pady=8)
         for field in ("x", "y", "w", "h"):
             g = ttk.Frame(n)
             g.pack(side="left", padx=10)
             ttk.Label(g, text=field.upper()).pack(side="left")
+            what = {"x": "Moves the selected window left (−) or right (+)",
+                    "y": "Moves the selected window up (−) or down (+)",
+                    "w": "Makes the selected window narrower (−) or wider (+)",
+                    "h": "Makes the selected window shorter (−) or taller (+)"}[field]
             for d in (-10, -1, 1, 10):
-                ttk.Button(g, text=f"{d:+d}", width=4,
-                           command=lambda fl=field, d=d: self._nudge_window(fl, d)).pack(side="left")
+                tip(ttk.Button(g, text=f"{d:+d}", width=4, command=lambda fl=field, d=d: self._nudge_window(fl, d)),
+                    f"{what} by {abs(d)} pixel{'s' if abs(d) > 1 else ''}.").pack(side="left")
         self.win_list = []
 
     def _refresh_windows(self):
@@ -435,15 +565,21 @@ class App:
         ttk.Label(f, wraplength=760, text=(
             "Save the current offsets of every window under a name (for example per aircraft or seat position) "
             "and apply them live later. Presets can also be applied from the tablet remote.")).pack(anchor="w")
-        self.preset_list = tk.Listbox(f, height=10)
+        self.preset_list = tip(tk.Listbox(f, height=10),
+                               "Saved presets with the vertical / lateral / roll values of each window. "
+                               "Click one, then Apply or Delete.")
         self.preset_list.pack(fill="x", pady=8)
         b = ttk.Frame(f)
         b.pack(fill="x")
         self.preset_name = tk.StringVar()
-        ttk.Entry(b, textvariable=self.preset_name, width=30).pack(side="left")
-        ttk.Button(b, text="Save current as", command=self._save_preset).pack(side="left", padx=4)
-        ttk.Button(b, text="Apply selected", command=self._apply_preset).pack(side="left", padx=(20, 4))
-        ttk.Button(b, text="Delete selected", command=self._delete_preset).pack(side="left")
+        tip(ttk.Entry(b, textvariable=self.preset_name, width=30),
+            "Name for the new preset, e.g. 'Fenix - seat forward'. Using an existing name replaces it.").pack(side="left")
+        tip(ttk.Button(b, text="Save current as", command=self._save_preset),
+            "Saves the current values of every window under the name on the left.").pack(side="left", padx=4)
+        tip(ttk.Button(b, text="Apply selected", command=self._apply_preset),
+            "Sends the selected preset's values to the sim straight away.").pack(side="left", padx=(20, 4))
+        tip(ttk.Button(b, text="Delete selected", command=self._delete_preset),
+            "Deletes the selected preset (asks first).").pack(side="left")
         self._fill_presets()
 
     def _fill_presets(self):
@@ -477,31 +613,35 @@ class App:
         f = ttk.Frame(self.nb, padding=12)
         self.nb.add(f, text="Geometry helper")
         ttk.Label(f, wraplength=760, text=(
-            "Starting values for a three-screen wrap. Measure from your eye point in the seat (any unit, as long as "
-            "they all match). The lateral offset that lines up best is usually close to 'side screen centre "
+            "Starting values for a three-screen wrap. All distances are in millimetres, measured from your eye "
+            "position in the seat. Hover over a box for how to measure it. The lateral offset that lines up best "
+            "is usually close to 'side screen centre "
             "direction'; fine-tune it live from there. For seams to match, the sim's horizontal field of view on "
             "the centre screen should be close to 'centre screen covers' (adjust with the sim's zoom).")
                   ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
-        self.g = {k: tk.DoubleVar(value=v) for k, v in
-                  (("eye", 150.0), ("cw", 143.0), ("sw", 143.0), ("wrap", 45.0), ("gap", 3.0))}
-        labels = (("eye", "Eye to centre screen (perpendicular)"), ("cw", "Centre screen visible width"),
-                  ("sw", "Side screen visible width"), ("wrap", "Wrap angle of side screens (°, 0 = flat)"),
-                  ("gap", "Gap between images (both bezels)"))
-        for r, (k, lbl) in enumerate(labels, start=1):
-            ttk.Label(f, text=lbl).grid(row=r, column=0, sticky="w", pady=2)
-            ttk.Entry(f, textvariable=self.g[k], width=10).grid(row=r, column=1, sticky="w")
-        ttk.Button(f, text="Calculate", command=self._calc).grid(row=6, column=0, sticky="w", pady=8)
+        saved = self.settings.get("geometry", {})
+        self.g = {k: tk.DoubleVar(value=saved.get(k, v)) for k, v in GEOMETRY_DEFAULTS.items()}
+        for r, (k, lbl, unit, help_text) in enumerate(GEOMETRY_FIELDS, start=1):
+            tip(ttk.Label(f, text=lbl), help_text).grid(row=r, column=0, sticky="w", pady=2)
+            tip(ttk.Entry(f, textvariable=self.g[k], width=10, justify="right"), help_text).grid(row=r, column=1, sticky="w")
+            ttk.Label(f, text=unit).grid(row=r, column=2, sticky="w", padx=4)
+        tip(ttk.Button(f, text="Calculate", command=self._calc),
+            "Works out the angles below from these measurements (and remembers them).").grid(row=6, column=0, sticky="w", pady=8)
         self.g_out = ttk.Label(f, text="", font=("Consolas", 11), justify="left")
         self.g_out.grid(row=7, column=0, columnspan=4, sticky="w")
         a = ttk.Frame(f)
         a.grid(row=8, column=0, columnspan=4, sticky="w", pady=10)
         ttk.Label(a, text="Apply to  left window").pack(side="left")
-        self.g_left = ttk.Combobox(a, state="readonly", width=12)
+        self.g_left = tip(ttk.Combobox(a, state="readonly", width=12),
+                          "The render window on your left monitor. It gets the negative lateral offset.")
         self.g_left.pack(side="left", padx=4)
         ttk.Label(a, text="right window").pack(side="left")
-        self.g_right = ttk.Combobox(a, state="readonly", width=12)
+        self.g_right = tip(ttk.Combobox(a, state="readonly", width=12),
+                           "The render window on your right monitor. It gets the positive lateral offset.")
         self.g_right.pack(side="left", padx=4)
-        ttk.Button(a, text="Set lateral offsets", command=self._apply_geom).pack(side="left", padx=8)
+        tip(ttk.Button(a, text="Set lateral offsets", command=self._apply_geom),
+            "Sends the calculated 'side screen centre direction' to both windows live (left −, right +). "
+            "Vertical and roll are left alone. Fine-tune from there.").pack(side="left", padx=8)
         self.g_result = None
 
     def _calc(self):
@@ -512,6 +652,8 @@ class App:
             self.g_out.config(text=f"Can't calculate: {e}")
             return
         self.g_result = r
+        self.settings["geometry"] = {k: v.get() for k, v in self.g.items()}
+        self._save_settings()
         self.g_out.config(text=(
             f"Centre screen covers         {r.centre_fov:6.1f}°\n"
             f"Side screen centre direction {r.side_direction:6.1f}°   ← starting lateral offset (±)\n"
@@ -544,7 +686,9 @@ class App:
             "Global hotkeys work while the sim has focus (keep NumLock on). Holding a key repeats. "
             "They act on the selected window. A StreamDeck, MobiFlight or button box that sends keystrokes "
             "can trigger them too. Change them in settings.json, then restart the tool.")).pack(anchor="w")
-        t = ttk.Treeview(f, columns=("key", "action"), show="headings", height=12)
+        t = tip(ttk.Treeview(f, columns=("key", "action"), show="headings", height=12),
+                "Hotkeys currently active. A ⚠ means Windows wouldn't give that key to this tool, usually "
+                "because another program already uses it - pick a different key in settings.json.")
         t.heading("key", text="Key")
         t.heading("action", text="Action")
         t.column("key", width=180)
@@ -556,18 +700,22 @@ class App:
                 desc += f"   ⚠ {failed[action]}"
             t.insert("", "end", values=(key, desc))
         t.pack(fill="x", pady=8)
-        ttk.Button(f, text="Open settings folder", command=lambda: os.startfile(self.tuner.ddir)
-                   if hasattr(os, "startfile") else None).pack(anchor="w")
+        tip(ttk.Button(f, text="Open settings folder", command=lambda: os.startfile(self.tuner.ddir)
+                       if hasattr(os, "startfile") else None),
+            "Opens the folder with settings.json (hotkeys, remote, overlay, update options) and your presets.").pack(anchor="w")
 
         ttk.Separator(f).pack(fill="x", pady=12)
         ttk.Label(f, text="Tablet / phone remote", font=("Segoe UI", 11, "bold")).pack(anchor="w")
         r = self.settings["remote"]
         self.rem_on = tk.BooleanVar(value=r["enabled"])
         self.rem_lan = tk.BooleanVar(value=r["lan"])
-        ttk.Checkbutton(f, text="Enable web remote", variable=self.rem_on, command=self._remote_changed).pack(anchor="w")
-        ttk.Checkbutton(f, text="Allow other devices on my network (phone or tablet in the cockpit). "
-                                "Windows may ask to allow Python/the tool through the firewall.",
-                        variable=self.rem_lan, command=self._remote_changed).pack(anchor="w")
+        tip(ttk.Checkbutton(f, text="Enable web remote", variable=self.rem_on, command=self._remote_changed),
+            "Runs a small web page with big buttons for adjusting the views. Off = nothing is served.").pack(anchor="w")
+        tip(ttk.Checkbutton(f, text="Allow other devices on my network (phone or tablet in the cockpit). "
+                                    "Windows may ask to allow Python/the tool through the firewall.",
+                            variable=self.rem_lan, command=self._remote_changed),
+            "Off: only this PC can open the remote. On: any device on your home network can, using the "
+            "address shown below. There is no password, so only turn this on for a network you trust.").pack(anchor="w")
         self.rem_lbl = ttk.Label(f, text="", foreground="#1a5fb4", font=("Segoe UI", 11))
         self.rem_lbl.pack(anchor="w", pady=6)
 
@@ -578,11 +726,14 @@ class App:
         ttk.Label(u, text="When a new release is out:").pack(side="left")
         self.upd_mode = tk.StringVar(value={"auto": "Install automatically at start-up", "notify": "Just tell me",
                                             "off": "Don't check"}[self.settings["update"].get("mode", "auto")])
-        cb = ttk.Combobox(u, textvariable=self.upd_mode, state="readonly", width=34,
-                          values=["Install automatically at start-up", "Just tell me", "Don't check"])
+        cb = tip(ttk.Combobox(u, textvariable=self.upd_mode, state="readonly", width=34,
+                              values=["Install automatically at start-up", "Just tell me", "Don't check"]),
+                 "What to do when GitHub has a newer release. 'Install automatically' checks a few seconds after "
+                 "start-up, installs and restarts. 'Just tell me' shows a banner with an install button.")
         cb.pack(side="left", padx=6)
         cb.bind("<<ComboboxSelected>>", self._upd_mode_changed)
-        ttk.Button(u, text="Check now", command=lambda: self.check_updates(manual=True)).pack(side="left")
+        tip(ttk.Button(u, text="Check now", command=lambda: self.check_updates(manual=True)),
+            "Asks GitHub for the latest release now. If there's a newer one, a banner offers to install it.").pack(side="left")
         self.upd_status = ttk.Label(f, text="", foreground="#555")
         self.upd_status.pack(anchor="w")
 

@@ -6,6 +6,7 @@ Built for wrap-around multi-monitor cockpits: you nudge the side views with hotk
 
 ## What it does
 
+- **Tooltips** on every control explain what it does and how to measure each value.
 - **Live offsets.** Shows every extra render window from `UserCfg.opt` (`WindowCustom0` = "Window 1" in the sim) and changes its vertical, lateral and roll offsets in the running sim. The view moves on the next frame.
 - **Global hotkeys** that work while the sim has focus. Hold a key to sweep smoothly.
 - **On-screen readout.** A small display on the monitor being adjusted shows the window, axis and value. It never takes focus from the sim.
@@ -13,7 +14,7 @@ Built for wrap-around multi-monitor cockpits: you nudge the side views with hotk
 - **Tablet/phone remote.** A web page with big buttons, so you can tune from the seat with no keyboard. Turn on "Allow other devices on my network" in *Hotkeys & remote*.
 - **Mirror.** Copies one side's settings to the opposite window, with lateral and roll negated.
 - **Presets.** Saves and recalls whole layouts, for example per aircraft or per seat position.
-- **Geometry helper.** Works out starting values from screen widths, eye distance and wrap angle.
+- **Geometry helper.** Works out starting values from screen widths, eye distance and wrap angle, all in millimetres.
 - **Window placement.** Snaps a sim render window exactly onto a monitor (borderless) or nudges it by pixels.
 
 ## Default hotkeys (NumLock on)
