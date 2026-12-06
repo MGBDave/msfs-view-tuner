@@ -99,6 +99,16 @@ def set_dpi_aware():
             pass
 
 
+def set_app_id(app_id: str):
+    """Group our windows under our own taskbar entry and icon."""
+    if not IS_WINDOWS:
+        return
+    try:
+        shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p(app_id))
+    except Exception:
+        pass
+
+
 def is_admin() -> bool:
     if not IS_WINDOWS:
         return True

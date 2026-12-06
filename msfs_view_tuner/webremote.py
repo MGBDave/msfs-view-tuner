@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,7 @@ PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>MSFS View Tuner</title>
+<link rel="icon" href="/favicon.png">
 <style>
  :root{color-scheme:dark}
  body{margin:0;font:16px system-ui,sans-serif;background:#111;color:#eee}
@@ -116,6 +118,13 @@ def make_handler(tuner):
         def do_GET(self):
             if self.path in ("/", "/index.html"):
                 self._send(200, PAGE, "text/html; charset=utf-8")
+            elif self.path in ("/favicon.png", "/favicon.ico"):
+                icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon64.png")
+                try:
+                    with open(icon, "rb") as f:
+                        self._send(200, f.read(), "image/png")
+                except OSError:
+                    self._send(404, "{}")
             elif self.path == "/api/state":
                 self._send(200, json.dumps(tuner.snapshot()))
             else:

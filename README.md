@@ -98,3 +98,5 @@ Credit: the memory layout follows the approach documented by fanyqe/msfs-multiwi
 `%APPDATA%\MSFSViewTuner\` holds `settings.json` (hotkeys, remote, overlay), `presets.json`, `session.json` (last live values) and `cache.json` (found memory locations per sim build).
 
 Tests: `python -m unittest discover -s tests` (runs on any OS, with a simulated sim).
+
+The icon is drawn by `tools/make_icon.py` (needs Pillow) into `msfs_view_tuner/assets/`.

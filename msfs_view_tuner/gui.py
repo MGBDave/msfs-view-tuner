@@ -261,8 +261,8 @@ class App:
         self.last_session_save = time.monotonic()
 
         root.title(f"MSFS View Tuner {__version__}")
-        root.geometry("980x760")
-        root.minsize(820, 560)
+        root.minsize(760, 480)
+        self._fitted = False
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.dome_dirty = True
@@ -355,7 +355,8 @@ class App:
         # Views tab (scrollable)
         outer = ttk.Frame(self.nb)
         self.nb.add(outer, text="Views")
-        canvas = tk.Canvas(outer, highlightthickness=0)
+        canvas = tk.Canvas(outer, highlightthickness=0, height=200)
+        self.views_canvas = canvas
         sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
         self.views_frame = ttk.Frame(canvas)
         self.views_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -379,6 +380,31 @@ class App:
         self.status_lbl.pack(side="left", fill="x", expand=True)
         self.prog = ttk.Progressbar(st, length=200, mode="determinate", maximum=1.0)
         self.prog.pack(side="right")
+
+    def _fit_window(self):
+        """Size the window so every tab fits without scrolling (within the screen), centred the first time.
+
+        Only ever grows it: a size the user picked themselves is kept if it's already big enough.
+        """
+        root = self.root
+        root.update_idletasks()
+        self.views_canvas.configure(height=self.views_frame.winfo_reqheight(),
+                                    width=self.views_frame.winfo_reqwidth())
+        root.update_idletasks()
+        need_w, need_h = root.winfo_reqwidth() + 4, root.winfo_reqheight() + 4
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        max_w, max_h = int(sw * 0.95), int(sh * 0.90)
+        cur_w, cur_h = root.winfo_width(), root.winfo_height()
+        w = min(max(need_w, cur_w if self._fitted else 0), max_w)
+        h = min(max(need_h, cur_h if self._fitted else 0), max_h)
+        if self._fitted and (w, h) == (cur_w, cur_h):
+            return
+        if not self._fitted:
+            x, y = max(0, (sw - w) // 2), max(0, (sh - h) // 3)
+            root.geometry(f"{w}x{h}+{x}+{y}")
+        else:
+            root.geometry(f"{w}x{h}")
+        self._fitted = True
 
     def _wheel(self, e):
         """Scroll whichever scrollable tab is under the mouse pointer."""
@@ -411,10 +437,10 @@ class App:
                 "'Reload UserCfg' here.")).pack(anchor="w")
             return
         for v in self.tuner.views:
-            lf = ttk.LabelFrame(self.views_frame, padding=8)
-            lf.pack(fill="x", padx=6, pady=6)
+            lf = ttk.LabelFrame(self.views_frame, padding=(8, 4, 8, 6))
+            lf.pack(fill="x", padx=6, pady=4)
             head = ttk.Frame(lf)
-            head.pack(fill="x")
+            head.pack(fill="x", pady=(0, 2))
             tip(ttk.Radiobutton(head, text=v.name, value=v.idx, variable=self.sel_var,
                                 command=lambda i=v.idx: self.tuner.select(idx=i)),
                 f"Makes {v.name} the one the hotkeys adjust (Ctrl+Alt+Num5 cycles windows). "
@@ -422,10 +448,11 @@ class App:
             info = ttk.Label(head, foreground="#666")
             info.pack(side="left", padx=10)
             self.headers[v.idx] = info
+            tools = head  # window actions sit on the header line to keep each card short
             for a in AXES:
                 lo, hi = LIMITS[a]
                 row = ttk.Frame(lf)
-                row.pack(fill="x", pady=2)
+                row.pack(fill="x", pady=1)
                 tip(ttk.Label(row, text=AXIS_LABEL[a], width=16), AXIS_HELP[a]).pack(side="left")
                 dv = tk.DoubleVar(value=v.values[AXES.index(a)])
                 sv = tk.StringVar(value=f"{v.values[AXES.index(a)]:.3f}")
@@ -451,19 +478,19 @@ class App:
                 ent.bind("<FocusOut>", lambda e, i=v.idx, ax=a, s=sv: self._entry_set(i, ax, s))
                 ttk.Label(row, text="°").pack(side="left")
                 self.rows[(v.idx, a)] = (dv, sv, ent)
-            tools = ttk.Frame(lf)
-            tools.pack(fill="x", pady=(4, 0))
-            tip(ttk.Button(tools, text="Revert", command=lambda i=v.idx: self.tuner.revert(i)),
-                "Puts this window back to the values it had when they were loaded from UserCfg.opt "
-                "(Ctrl+Alt+Num. for the selected window).").pack(side="left")
-            tip(ttk.Button(tools, text="Zero roll", command=lambda i=v.idx: self.tuner.set_value(i, "roll", 0.0)),
-                "Sets roll back to 0°, so the view is level again.").pack(side="left", padx=4)
-            tip(ttk.Button(tools, text="Mirror to other side", command=lambda i=v.idx: self.tuner.mirror(i)),
-                "Copies this window to the window on the opposite side: same vertical, lateral and roll "
-                "flipped. Tune one side, then mirror it (Ctrl+Alt+Num*).").pack(side="left")
-            tip(ttk.Button(tools, text="Remove window", command=lambda i=v.idx: self._remove_window(i)),
-                "Removes this render window the way the sim does (marks its slot unused in UserCfg.opt). Needs the "
-                "sim closed; a backup of UserCfg.opt is made first.").pack(side="right")
+            for text, cmd, help_text in (
+                    ("Remove window", lambda i=v.idx: self._remove_window(i),
+                     "Removes this render window the way the sim does (marks its slot unused in UserCfg.opt). "
+                     "Needs the sim closed; a backup of UserCfg.opt is made first."),
+                    ("Mirror to other side", lambda i=v.idx: self.tuner.mirror(i),
+                     "Copies this window to the window on the opposite side: same vertical, lateral and roll "
+                     "flipped. Tune one side, then mirror it (Ctrl+Alt+Num*)."),
+                    ("Zero roll", lambda i=v.idx: self.tuner.set_value(i, "roll", 0.0),
+                     "Sets roll back to 0°, so the view is level again."),
+                    ("Revert", lambda i=v.idx: self.tuner.revert(i),
+                     "Puts this window back to the values it had when they were loaded from UserCfg.opt "
+                     "(Ctrl+Alt+Num. for the selected window).")):
+                tip(ttk.Button(tools, text=text, command=cmd), help_text).pack(side="right", padx=(4, 0))
         if self.tuner.hidden:
             names = ", ".join(v.name for v in self.tuner.hidden)
             tip(ttk.Label(self.views_frame, foreground="#777", padding=(8, 4), text=(
@@ -475,24 +502,27 @@ class App:
 
     def _build_main_card(self):
         """Read-only reference card for the sim's main window (the centre view)."""
-        lf = tip(ttk.LabelFrame(self.views_frame, text="Main view  (reference - not adjustable)", padding=8),
+        lf = tip(ttk.LabelFrame(self.views_frame, text="Main view  (reference - not adjustable)", padding=(8, 2, 8, 6)),
                  "The sim's main window, which the side views are aimed relative to. It has no offsets of its "
                  "own: its direction is the cockpit camera, and its field of view comes from the sim's zoom.")
-        lf.pack(fill="x", padx=6, pady=6)
+        lf.pack(fill="x", padx=6, pady=4)
         self.main_lbls = {}
-        for r, (k, label, h) in enumerate((
-                ("monitor", "Monitor", "Which display the main window is on, numbered left to right as Windows "
-                                       "arranges them, with the Windows display name."),
-                ("resolution", "Resolution", "Size of the main window in pixels (from the running sim if it's "
-                                             "open, otherwise from UserCfg.opt)."),
-                ("position", "Desktop position", "Top-left corner of the main window on the Windows desktop, "
-                                                 "in pixels. Side views are usually one screen width either side."),
-                ("mode", "Mode", "Full screen, borderless or windowed, as set in the sim's display settings. "
-                                 "The alignment lines and on-screen readout need borderless or windowed."),
-                ("source", "Read from", "Where this information came from."))):
-            tip(ttk.Label(lf, text=label, width=16, foreground="#555"), h).grid(row=r, column=0, sticky="w")
+        fields = (("monitor", "Monitor", "Which display the main window is on, numbered left to right as Windows "
+                                         "arranges them, with the Windows display name."),
+                  ("resolution", "Resolution", "Size of the main window in pixels (from the running sim if it's "
+                                               "open, otherwise from UserCfg.opt)."),
+                  ("position", "Desktop position", "Top-left corner of the main window on the Windows desktop, "
+                                                   "in pixels. Side views are usually one screen width either side."),
+                  ("mode", "Mode", "Full screen, borderless or windowed, as set in the sim's display settings. "
+                                   "The alignment lines and on-screen readout need borderless or windowed."),
+                  ("source", "Read from", "Where this information came from."))
+        lf.columnconfigure(1, weight=1)
+        lf.columnconfigure(3, weight=1)
+        for n, (k, label, h) in enumerate(fields):
+            r, c = (n // 2, (n % 2) * 2) if k != "source" else (2, 0)
+            tip(ttk.Label(lf, text=label, foreground="#555"), h).grid(row=r, column=c, sticky="w", padx=(0, 10))
             v = ttk.Label(lf, text="-")
-            v.grid(row=r, column=1, sticky="w")
+            v.grid(row=r, column=c + 1, sticky="w", padx=(0, 20), columnspan=3 if k == "source" else 1)
             self.main_lbls[k] = v
         self._refresh_main_card()
 
@@ -919,64 +949,60 @@ class App:
 
     # ------------------------------------------------------------------ calibration dome
     def _build_dome_tab(self):
-        outer = ttk.Frame(self.nb)
-        self.nb.add(outer, text="Calibration dome")
-        canvas = tk.Canvas(outer, highlightthickness=0)
-        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
-        f = ttk.Frame(canvas, padding=12)
-        f.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=f, anchor="nw")
-        canvas.configure(yscrollcommand=sb.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        f = ttk.Frame(self.nb, padding=10)
+        self.nb.add(f, text="Calibration dome")
         d = self.settings["dome"]
 
-        ttk.Label(f, wraplength=780, text=(
-            "A wireframe dome drawn inside the sim, centred on your eye, with lines every 5° left/right and "
-            "up/down and numbered every 10°. Every render window sees it through its own camera, so when the "
-            "views are right the lines run unbroken across the screen seams and each number sits where your "
-            "geometry says it should (for example the 51° line on the edge you calculated). Best used parked, or "
-            "paused in slew mode a few hundred feet up so the ground doesn't hide the lower lines.")
-                  ).pack(anchor="w", pady=(0, 10))
+        ttk.Label(f, wraplength=880, text=(
+            "A wireframe dome drawn inside the sim around your eye: lines every 5°, numbers every 10°. Every render "
+            "window sees it through its own camera, so when the views are right the lines run unbroken across the "
+            "seams. Use it parked, or paused in slew a few hundred feet up so the ground doesn't hide the lower lines.")
+                  ).pack(anchor="w", pady=(0, 6))
+
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        top.columnconfigure(0, weight=3, uniform="top")
+        top.columnconfigure(1, weight=2, uniform="top")
 
         # step 1: package
-        p = ttk.LabelFrame(f, text="1. Install the dome package (once, then restart the sim)", padding=8)
-        p.pack(fill="x", pady=4)
+        p = ttk.LabelFrame(top, text="1. Install the package (then restart the sim)", padding=(8, 4, 8, 6))
+        p.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         r1 = ttk.Frame(p)
         r1.pack(fill="x")
-        ttk.Label(r1, text="Community folder").pack(side="left")
+        ttk.Label(r1, text="Community").pack(side="left")
         self.dm_comm = tk.StringVar(value=d.get("community") or self._guess_community() or "")
-        tip(ttk.Entry(r1, textvariable=self.dm_comm, width=60),
+        tip(ttk.Entry(r1, textvariable=self.dm_comm, width=30),
             "Your MSFS Community folder. Found automatically from InstalledPackagesPath in UserCfg.opt; "
-            "change it if your add-ons live somewhere else.").pack(side="left", padx=6)
+            "change it if your add-ons live somewhere else.").pack(side="left", padx=6, fill="x", expand=True)
         tip(ttk.Button(r1, text="Browse...", command=self._dome_browse_comm),
             "Pick the Community folder by hand.").pack(side="left")
         r2 = ttk.Frame(p)
-        r2.pack(fill="x", pady=(6, 0))
-        ttk.Label(r2, text="Dome radius").pack(side="left")
+        r2.pack(fill="x", pady=(4, 0))
+        ttk.Label(r2, text="Radius").pack(side="left")
         self.dm_radius = tk.DoubleVar(value=float(d.get("radius", dome.DEFAULT_RADIUS)))
-        tip(ttk.Spinbox(r2, from_=30, to=1000, increment=10, textvariable=self.dm_radius, width=7),
+        tip(ttk.Spinbox(r2, from_=30, to=1000, increment=10, textvariable=self.dm_radius, width=6),
             "Distance from your eye to the dome in metres. Bigger = small eye-position errors matter less, but "
             "buildings, terrain and clouds closer than this hide parts of it. 120 m suits a parked aircraft; "
             "use 300-500 m in the air.").pack(side="left", padx=4)
         ttk.Label(r2, text="m").pack(side="left")
+        tip(ttk.Button(r2, text="Build log", command=self._open_build_log),
+            "Shows the output of the last package build.").pack(side="right")
         self.dm_install_btn = tip(ttk.Button(r2, text="Install / update package", command=self._dome_install),
                                   "Builds the 'mvt-calibration-dome' package with the MSFS SDK's package tool and "
-                                  "installs it into the Community folder (replacing an older copy). The sim only "
-                                  "loads new packages at start-up, so restart it afterwards.")
-        self.dm_install_btn.pack(side="left", padx=12)
-        tip(ttk.Button(r2, text="Open build log", command=self._open_build_log),
-            "Shows the output of the last package build.").pack(side="left")
-        self.dm_pkg = ttk.Label(p, foreground="#555")
-        self.dm_pkg.pack(anchor="w", pady=(6, 0))
+                                  "installs it into the Community folder (replacing an older copy). Waits for the sim "
+                                  "to close first. The sim only loads new packages at start-up, so restart it "
+                                  "afterwards.")
+        self.dm_install_btn.pack(side="right", padx=6)
+        self.dm_pkg = ttk.Label(p, foreground="#555", wraplength=500, justify="left")
+        self.dm_pkg.pack(anchor="w", pady=(4, 0))
 
         # step 2: connection
-        c = ttk.LabelFrame(f, text="2. Connection to the sim", padding=8)
-        c.pack(fill="x", pady=4)
-        self.dm_conn = ttk.Label(c, wraplength=760, justify="left")
+        c = ttk.LabelFrame(top, text="2. Connection to the sim", padding=(8, 4, 8, 6))
+        c.grid(row=0, column=1, sticky="nsew")
+        self.dm_conn = ttk.Label(c, wraplength=330, justify="left")
         self.dm_conn.pack(anchor="w")
         bb = ttk.Frame(c)
-        bb.pack(anchor="w", pady=(6, 0))
+        bb.pack(anchor="w", pady=(4, 0))
         tip(ttk.Button(bb, text="Open log", command=self._open_dome_log),
             "Opens dome.log: every step of talking to the sim (connection, camera position, create requests and "
             "any errors the sim reports). Send it over if the dome doesn't appear.").pack(side="left", padx=(0, 6))
@@ -986,8 +1012,8 @@ class App:
             "Takes effect after restarting the tool.").pack(side="left")
 
         # step 3: show and adjust
-        s3 = ttk.LabelFrame(f, text="3. Show and adjust", padding=8)
-        s3.pack(fill="x", pady=4)
+        s3 = ttk.LabelFrame(f, text="3. Show and adjust", padding=(8, 4, 8, 6))
+        s3.pack(fill="x", pady=(6, 0))
         r = ttk.Frame(s3)
         r.pack(fill="x")
         self.dm_btn = tip(ttk.Button(r, text="Show dome", command=self.tuner.request_dome_toggle),
@@ -1008,7 +1034,7 @@ class App:
         self.dm_mirror = tk.BooleanVar(value=bool(d.get("mirrored")))
         self.dm_follow = tk.BooleanVar(value=bool(d.get("follow", True)))
         g = ttk.Frame(s3)
-        g.pack(fill="x", pady=(8, 0))
+        g.pack(fill="x", pady=(6, 0))
         ttk.Label(g, text="Centre on").grid(row=0, column=0, sticky="w")
         tip(ttk.Radiobutton(g, text="Cockpit camera (exact, MSFS 2024)", value="camera", variable=self.dm_source,
                             command=self._dome_opts), "Asks the sim where the cockpit camera is and centres the dome "
@@ -1033,30 +1059,30 @@ class App:
             "numbers appear on your right.").grid(row=2, column=2, sticky="w")
 
         o = ttk.Frame(s3)
-        o.pack(fill="x", pady=(10, 0))
-        ttk.Label(o, text="Fine position (metres)").grid(row=0, column=0, sticky="w")
+        o.pack(fill="x", pady=(6, 0))
+        tip(ttk.Label(o, text="Fine position"), "Moves the dome centre in metres, relative to the aircraft. "
+            "Use it if the 0/0 crossing isn't on the centre screen's centre mark.").pack(side="left")
         self.dm_step = tk.StringVar(value="0.25")
-        tip(ttk.Combobox(o, textvariable=self.dm_step, state="readonly", width=6, values=["0.05", "0.25", "1", "5"]),
-            "How far each − / + press moves the dome centre.").grid(row=0, column=1, sticky="w", padx=4)
+        tip(ttk.Combobox(o, textvariable=self.dm_step, state="readonly", width=5, values=["0.05", "0.25", "1", "5"]),
+            "How far each − / + press moves the dome centre, in metres.").pack(side="left", padx=(4, 10))
         self.dm_off_lbl = {}
-        names = (("forward", "Forward", "Moves the dome centre forward (+) or back (−) along the aircraft."),
-                 ("right", "Right", "Moves the dome centre right (+) or left (−)."),
-                 ("up", "Up", "Moves the dome centre up (+) or down (−)."))
-        for i, (k, lbl, h) in enumerate(names, start=1):
-            tip(ttk.Label(o, text=lbl, width=9), h).grid(row=i, column=0, sticky="w")
-            tip(ttk.Button(o, text="−", width=3, command=lambda k=k: self._dome_nudge(k, -1)), h).grid(row=i, column=1)
-            v = ttk.Label(o, width=9, anchor="e")
-            v.grid(row=i, column=2)
+        for k, lbl, h in (("forward", "Fwd", "Moves the dome centre forward (+) or back (−) along the aircraft."),
+                          ("right", "Right", "Moves the dome centre right (+) or left (−)."),
+                          ("up", "Up", "Moves the dome centre up (+) or down (−).")):
+            tip(ttk.Label(o, text=lbl), h).pack(side="left", padx=(8, 2))
+            tip(ttk.Button(o, text="−", width=2, command=lambda k=k: self._dome_nudge(k, -1)), h).pack(side="left")
+            v = ttk.Label(o, width=8, anchor="center")
+            v.pack(side="left")
             self.dm_off_lbl[k] = v
-            tip(ttk.Button(o, text="+", width=3, command=lambda k=k: self._dome_nudge(k, 1)), h).grid(row=i, column=3)
-        tip(ttk.Button(o, text="Reset offsets", command=self._dome_reset),
-            "Sets all three offsets for the current 'Centre on' mode back to 0.").grid(row=4, column=0, sticky="w", pady=6)
+            tip(ttk.Button(o, text="+", width=2, command=lambda k=k: self._dome_nudge(k, 1)), h).pack(side="left")
+        tip(ttk.Button(o, text="Reset", command=self._dome_reset),
+            "Sets all three offsets for the current 'Centre on' mode back to 0.").pack(side="left", padx=(12, 0))
 
-        ttk.Label(f, wraplength=780, foreground="#444", text=(
-            "How to use it: show the dome and the alignment lines (centre marks on). On the centre screen the 0/0 "
-            "crossing should sit on the centre mark - if it doesn't, use the fine position. Then look at the "
-            "seams: a line that kinks or steps at a seam means that side view's lateral (step left/right), "
-            "vertical (step up/down) or roll (tilted lines) needs adjusting on the Views tab.")).pack(anchor="w", pady=10)
+        tip(ttk.Label(f, wraplength=880, foreground="#444", text=(
+            "How to use it: show the dome and the alignment lines. On the centre screen the 0/0 crossing should sit on "
+            "the centre mark (fine position fixes it). At each seam, a step sideways means that view's lateral is "
+            "off, a step up/down its vertical, tilted lines its roll.")),
+            "Adjust the side views on the Views tab or with the hotkeys while looking at the seams.").pack(anchor="w", pady=(8, 0))
 
     def _start_dome(self):
         self.dome_ctl = DomeController(self.settings["dome"], on_change=lambda: setattr(self, "dome_dirty", True))
@@ -1193,10 +1219,10 @@ class App:
                                else "Package not installed yet.")
         lines = [f"Status: {c.status}",
                  f"SimConnect.dll: {c.dll_path or 'not found'}",
-                 "Camera placement: " + ("available (MSFS 2024 SimConnect)" if c.camera_api else
-                                         "not available with this SimConnect.dll - using aircraft position + offsets")]
+                 "Exact camera placement: " + ("available" if c.camera_api else
+                                               "not available (older SimConnect.dll) - aircraft position + offsets")]
         if c.fov is not None:
-            lines.append(f"Cockpit camera field of view reported by the sim: {c.fov:.1f}°")
+            lines.append(f"Cockpit camera field of view: {c.fov:.1f}°")
         self.dm_conn.config(text="\n".join(lines))
         self.dm_btn.config(text="Hide dome" if c.visible else "Show dome")
         if c.visible and c.test_obj is not None:
@@ -1219,55 +1245,62 @@ class App:
         self.hk_frame = f
 
     def _fill_hotkey_tab(self):
-        f = self.hk_frame
-        for w in f.winfo_children():
+        outer = self.hk_frame
+        for w in outer.winfo_children():
             w.destroy()
-        ttk.Label(f, wraplength=760, text=(
-            "Global hotkeys work while the sim has focus (keep NumLock on). Holding a key repeats. "
-            "They act on the selected window. A StreamDeck, MobiFlight or button box that sends keystrokes "
-            "can trigger them too. Change them in settings.json, then restart the tool.")).pack(anchor="w")
-        t = tip(ttk.Treeview(f, columns=("key", "action"), show="headings", height=12),
+        outer.columnconfigure(0, weight=1, uniform="hk")
+        outer.columnconfigure(1, weight=1, uniform="hk")
+        f = ttk.Frame(outer)
+        f.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        rcol = ttk.Frame(outer)
+        rcol.grid(row=0, column=1, sticky="nsew")
+        ttk.Label(f, text="Global hotkeys", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        ttk.Label(f, wraplength=420, text=(
+            "Work while the sim has focus (keep NumLock on); holding a key repeats. They act on the selected "
+            "window. A StreamDeck, MobiFlight or button box that sends keystrokes can trigger them too. Change "
+            "them in settings.json, then restart the tool.")).pack(anchor="w")
+        t = tip(ttk.Treeview(f, columns=("key", "action"), show="headings", height=len(self.settings["hotkeys"])),
                 "Hotkeys currently active. A ⚠ means Windows wouldn't give that key to this tool, usually "
                 "because another program already uses it - pick a different key in settings.json.")
         t.heading("key", text="Key")
         t.heading("action", text="Action")
-        t.column("key", width=180)
-        t.column("action", width=420)
+        t.column("key", width=120, stretch=False)
+        t.column("action", width=300)
         failed = {a: why for a, _, why in self.hotkeys.failed}
         for action, key in self.settings["hotkeys"].items():
             desc = HOTKEY_HELP.get(action, action)
             if action in failed:
                 desc += f"   ⚠ {failed[action]}"
             t.insert("", "end", values=(key, desc))
-        t.pack(fill="x", pady=8)
+        t.pack(fill="x", pady=6)
         tip(ttk.Button(f, text="Open settings folder", command=lambda: os.startfile(self.tuner.ddir)
                        if hasattr(os, "startfile") else None),
             "Opens the folder with settings.json (hotkeys, remote, overlay, update options) and your presets.").pack(anchor="w")
 
-        ttk.Separator(f).pack(fill="x", pady=12)
+        f = rcol
         ttk.Label(f, text="Tablet / phone remote", font=("Segoe UI", 11, "bold")).pack(anchor="w")
         r = self.settings["remote"]
         self.rem_on = tk.BooleanVar(value=r["enabled"])
         self.rem_lan = tk.BooleanVar(value=r["lan"])
         tip(ttk.Checkbutton(f, text="Enable web remote", variable=self.rem_on, command=self._remote_changed),
             "Runs a small web page with big buttons for adjusting the views. Off = nothing is served.").pack(anchor="w")
-        tip(ttk.Checkbutton(f, text="Allow other devices on my network (phone or tablet in the cockpit). "
-                                    "Windows may ask to allow Python/the tool through the firewall.",
+        tip(ttk.Checkbutton(f, text="Allow phones/tablets on my network\n(Windows may ask to allow it through the firewall)",
                             variable=self.rem_lan, command=self._remote_changed),
             "Off: only this PC can open the remote. On: any device on your home network can, using the "
             "address shown below. There is no password, so only turn this on for a network you trust.").pack(anchor="w")
-        self.rem_lbl = ttk.Label(f, text="", foreground="#1a5fb4", font=("Segoe UI", 11))
+        self.rem_lbl = ttk.Label(f, text="", foreground="#1a5fb4", font=("Segoe UI", 10), wraplength=420,
+                                 justify="left")
         self.rem_lbl.pack(anchor="w", pady=6)
 
         ttk.Separator(f).pack(fill="x", pady=12)
         ttk.Label(f, text=f"Updates  (this is version {__version__})", font=("Segoe UI", 11, "bold")).pack(anchor="w")
         u = ttk.Frame(f)
         u.pack(anchor="w", pady=4)
-        ttk.Label(u, text="When a new release is out:").pack(side="left")
+        ttk.Label(u, text="New releases:").pack(side="left")
         mode = "off" if self.settings["update"].get("mode") == "off" else "auto"
         self.upd_mode = tk.StringVar(value={"auto": "Check at start-up, install and restart",
                                             "off": "Don't check automatically"}[mode])
-        cb = tip(ttk.Combobox(u, textvariable=self.upd_mode, state="readonly", width=34,
+        cb = tip(ttk.Combobox(u, textvariable=self.upd_mode, state="readonly", width=32,
                               values=["Check at start-up, install and restart", "Don't check automatically"]),
                  "Whether to look for a newer release a few seconds after start-up. Whenever a check finds one "
                  "(automatic or 'Check now'), it is installed and the tool restarts by itself. Your settings, "
@@ -1296,7 +1329,7 @@ class App:
             if not self.remote.start():
                 self.rem_lbl.config(text=f"Remote failed to start: {self.remote.error}")
                 return
-            self.rem_lbl.config(text="Open on the tablet:  " + "   ".join(self.remote.urls()))
+            self.rem_lbl.config(text="Open on the tablet:\n" + "\n".join(self.remote.urls()))
         else:
             self.rem_lbl.config(text="Remote off")
 
@@ -1486,6 +1519,7 @@ class App:
         if sig != self.views_sig:
             self.views_sig = sig
             self._build_views()
+            self.root.after(80, self._fit_window)
             names = [v.name for v in t.views]
             self.g_left["values"] = names
             self.g_right["values"] = names
@@ -1512,7 +1546,7 @@ class App:
                 mon = self._monitor_text(v.cfg.posx, v.cfg.posy, 0, 0, self.mons or win32.monitors())
                 mon = (f"{mon.split('  (')[0]} ({mon.split('  (')[1].split(',')[0].rstrip(')')})"
                        if "  (" in mon else f"{v.cfg.monitor} (per UserCfg.opt)")
-                h.config(text=f"WindowCustom{v.idx}  •  monitor {mon}  •  "
+                h.config(text=f"monitor {mon}  •  "
                               f"at {v.cfg.posx},{v.cfg.posy}  •  "
                               f"{v.cfg.resolution}  •  " + ("LIVE" if v.linked else "not linked")
                               + ("" if v.cfg.active else "  •  inactive"),
@@ -1540,6 +1574,23 @@ class App:
             self.root.destroy()
 
 
+ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+
+
+def set_icon(root):
+    """Window and taskbar icon (also used by every dialog and tooltip window)."""
+    ico, png = os.path.join(ASSETS, "icon.ico"), os.path.join(ASSETS, "icon.png")
+    try:
+        if win32.IS_WINDOWS and os.path.isfile(ico):
+            root.iconbitmap(default=ico)
+        elif os.path.isfile(png):
+            img = tk.PhotoImage(file=png)
+            root.iconphoto(True, img)
+            root._icon_ref = img
+    except tk.TclError:
+        pass
+
+
 def main():
     import sys
     if "--selftest" in sys.argv:  # used by the release workflow, see updater.selftest
@@ -1549,7 +1600,9 @@ def main():
     if "--after-update" in sys.argv:
         time.sleep(2)  # let the old copy release its hotkeys and remote port
     win32.set_dpi_aware()
+    win32.set_app_id("MGBDave.MSFSViewTuner")  # taskbar uses our icon, not Python's
     root = tk.Tk()
+    set_icon(root)
     try:
         ttk.Style().theme_use("vista")
     except tk.TclError:
