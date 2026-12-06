@@ -220,14 +220,20 @@ class Tuner:
             targets = []
             with self.lock:
                 for v in self.views + self.hidden:
-                    # values from UserCfg.opt, plus the current ones if this session already linked the
-                    # window correctly. Values remembered from older sessions are not used: they could
-                    # come from a wrong link and would just find the same wrong slot again.
-                    triples = [tuple(v.cfg.triple)] + ([tuple(v.values)] if v.linked else [])
+                    # values from UserCfg.opt, plus the ones last written live (UserCfg.opt only catches up
+                    # when the sim exits, e.g. after the tool restarted for an update). The locator only
+                    # trusts the live ones where they fit the learned window layout.
+                    extra = []
+                    if v.linked:
+                        extra.append(tuple(v.values))
+                    last = self.session.get(str(v.idx))
+                    if last and len(last) == 3:
+                        extra.append(tuple(last))
                     targets.append({"idx": v.idx, "pos": (v.cfg.posx, v.cfg.posy),
                                     "res": usercfg.parse_size(v.cfg.raw.get("Resolution", "")),
                                     "fsres": usercfg.parse_size(v.cfg.raw.get("FullScreenResolution", "")),
-                                    "triples": list(dict.fromkeys(triples))})
+                                    "triples": [tuple(v.cfg.triple)],
+                                    "extra": [e for e in dict.fromkeys(extra) if e != tuple(v.cfg.triple)]})
 
             def prog(frac, label):
                 self.progress = (frac, label)
@@ -258,6 +264,9 @@ class Tuner:
                 self.status = f"Attached to {exe} (PID {pid}) - {n}/{len(self.views)} window(s) linked"
                 if miss:
                     self.status += f"; not found: {', '.join(miss)}" + ("" if deep else " (try Deep scan)")
+                    if n == 0:
+                        self.status += (". If the sim has values UserCfg.opt doesn't have yet, open and close the "
+                                        "sim's Multi Window settings once (that saves them), then Reload UserCfg")
                 if self.hidden:
                     self.status += (f"; hidden {', '.join(v.name for v in self.hidden)} "
                                     "(in UserCfg.opt but not in the running sim)")

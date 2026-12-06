@@ -114,12 +114,13 @@ class Locator:
         self.search, self.read = search, read
 
     def run(self, targets, layout=None):
-        layout = dict(layout or {})
+        """targets: {idx, pos, res, fsres, triples (from UserCfg.opt), extra (values written live; optional)}"""
+        layout = {k: list(v) for k, v in (layout or {}).items() if isinstance(v, list)}
         pats = set()
         for t in targets:
             for f in LAYOUT_FIELDS:
                 pats.update(pair_patterns(t.get(f)))
-            for tr in t["triples"]:
+            for tr in list(t["triples"]) + list(t.get("extra", [])):
                 if not all(v == 0 for v in tr):
                     pats.add(struct.pack("<fff", *tr))
         hits = self.search(sorted(pats)) if pats else {}
@@ -130,43 +131,77 @@ class Locator:
                 out += [a for a in hits.get(p, []) if a % 4 == 0]
             return out
 
+        def find_by(t, triples):
+            found = []
+            for p in matches(t.get("pos")):
+                blob = self.read(p, 8 + 128 + 12)
+                if blob:
+                    found += [p + to for _, to in find_candidates(blob, t["pos"][0], t["pos"][1], triples)]
+            if not found:
+                for tr in triples:
+                    if not all(v == 0 for v in tr):
+                        found += [a for a in hits.get(struct.pack("<fff", *tr), []) if a % 4 == 0]
+            return sorted(set(found))
+
+        def fits_layout(t, addr):
+            """Does this address sit where the learned layout puts this window's own fields?"""
+            for f, pairs in (("pos", [t.get("pos")]), ("size", [t.get("res"), t.get("fsres")])):
+                for o in layout.get(f, []):
+                    for pair in pairs:
+                        if addr - o in matches(pair):
+                            return True
+            return False
+
         results = {t["idx"]: [] for t in targets}
         sure = [t for t in targets if not ambiguous(t["triples"])]
         unsure = [t for t in targets if ambiguous(t["triples"])]
 
-        # 1) distinctive windows
+        # 1) windows whose UserCfg.opt offsets are distinctive (trusted - the layout is learned from these)
+        trusted = {}
         for t in sure:
-            found = []
-            for p in matches(t.get("pos")):
-                blob = self.read(p, 8 + 128 + 12)
-                if not blob:
-                    continue
-                for o, to in find_candidates(blob, t["pos"][0], t["pos"][1], t["triples"]):
-                    found.append(p + to)
-            if not found:
-                for tr in t["triples"]:
-                    if not all(v == 0 for v in tr):
-                        found += [a for a in hits.get(struct.pack("<fff", *tr), []) if a % 4 == 0]
-            results[t["idx"]] = sorted(set(found))[:MAX_ADDRS_PER_WINDOW]
+            trusted[t["idx"]] = find_by(t, t["triples"])[:MAX_ADDRS_PER_WINDOW]
+            results[t["idx"]] = trusted[t["idx"]]
 
-        # 2) learn the layout from the distinctive windows: every offset (before the block) at which
-        #    this window's position pair or its screen size (Resolution / FullScreenResolution) appears
-        learned = {"pos": set(), "size": set()}
-        for t in sure:
-            for addr in results[t["idx"]]:
-                for field, pairs in (("pos", [t.get("pos")]), ("size", [t.get("res"), t.get("fsres")])):
-                    for pair in pairs:
-                        for m in matches(pair):
-                            if 0 < addr - m <= LAYOUT_SPAN:
-                                learned[field].add(addr - m)
-        for f, offs in learned.items():
-            if offs:
-                layout[f] = sorted(set(layout.get(f, [])) | offs)[:6]
+        # 2) learn the layout: every offset (before the block) where a trusted window's position pair or
+        #    screen size (Resolution / FullScreenResolution) appears
+        def learn(found):
+            learned = {"pos": set(), "size": set()}
+            for t in sure:
+                for addr in found.get(t["idx"], []):
+                    for field, pairs in (("pos", [t.get("pos")]), ("size", [t.get("res"), t.get("fsres")])):
+                        for pair in pairs:
+                            for m in matches(pair):
+                                if 0 < addr - m <= LAYOUT_SPAN:
+                                    learned[field].add(addr - m)
+            for f, offs in learned.items():
+                if offs:
+                    layout[f] = sorted(set(layout.get(f, [])) | offs)[:6]
+        learn(trusted)
 
-        # 3) zero-offset windows, located through the layout. Every field that points at the same
+        # 3) values written live this session (UserCfg.opt is only updated when the sim exits). They can
+        #    come from an earlier wrong link, so for a window with zero offsets in UserCfg.opt they must
+        #    also fit the layout.
+        for t in targets:
+            if results[t["idx"]]:
+                continue
+            extra = [tr for tr in t.get("extra", []) if not all(abs(v) < 1e-3 for v in tr)]
+            if not extra:
+                continue
+            cands = find_by(t, extra)
+            if t in unsure or layout:
+                cands = [a for a in cands if fits_layout(t, a)] if layout else []
+            results[t["idx"]] = cands[:MAX_ADDRS_PER_WINDOW]
+
+        # windows with distinctive UserCfg.opt offsets that were found through their live values are
+        # just as good for learning the layout
+        learn({t["idx"]: results[t["idx"]] for t in sure})
+
+        # 4) zero-offset windows, located through the layout. Every field that points at the same
         #    address is one vote; at least two independent votes are needed, so a coincidence can't
         #    link a window to the wrong place.
         for t in unsure:
+            if results[t["idx"]]:
+                continue
             score = {}
             for f, pairs in (("pos", [t.get("pos")]), ("size", [t.get("res"), t.get("fsres")])):
                 for o in layout.get(f, []):

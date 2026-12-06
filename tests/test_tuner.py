@@ -280,6 +280,31 @@ class LocatorTests(unittest.TestCase):
             self.target(1, 3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))], layout)
         self.assertEqual(res2[1], [addrs2[1]])
 
+    def test_tool_restarted_while_sim_kept_running(self):
+        """UserCfg.opt still has old angles; the sim has newer ones written live before the restart."""
+        buf, addrs = struct_mem([(0, 0, (3440, 1440), (3440, 1440), (0, 55.25, 0)),          # live values
+                                 (3440, 0, (1920, 1080), (1920, 1080), (1.5, -60.0, 0.25))])
+        m = BufferMem(buf)
+        res, layout = memscan.Locator(m.search, m.read).run([
+            dict(self.target(0, 0, 0, (3440, 1440), (3440, 1440), (0, 51.509998, 0)), extra=[(0, 55.25, 0)]),
+            dict(self.target(1, 3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0)), extra=[(1.5, -60.0, 0.25)])])
+        self.assertEqual(res[0], [addrs[0]])   # found through the live values
+        self.assertEqual(res[1], [addrs[1]])   # live values accepted: they fit the learned layout
+
+    def test_stale_wrong_live_values_rejected(self):
+        """Live values remembered from the old wrong link (4 bytes early) must not be trusted again."""
+        buf, addrs = struct_mem([(0, 0, (3440, 1440), (3440, 1440), (0, 51.51, 0)),
+                                 (3440, 0, (1920, 1080), (1920, 1080), (-20.0, 35.0, 0.0))], gap_pad=8)
+        # what the old link wrote: our "vertical" went 4 bytes early, lateral->pitch, roll->yaw
+        wrong = (0.0, -20.0, 35.0)
+        mem = bytearray(buf)
+        struct.pack_into("<f", mem, addrs[1] - 4, 0.0)
+        m = BufferMem(bytes(mem))
+        res, _ = memscan.Locator(m.search, m.read).run([
+            self.target(0, 0, 0, (3440, 1440), (3440, 1440), (0, 51.509998, 0)),
+            dict(self.target(1, 3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0)), extra=[wrong])])
+        self.assertEqual(res[1], [addrs[1]])   # the real block, not addrs[1] - 4
+
     def test_old_gap_scan_would_have_mislinked(self):
         buf, addrs = struct_mem([(3440, 0, (1920, 1080), (1920, 1080), (0, 0, 0))])
         c = memscan.find_candidates(buf, 3440, 0, [(0, 0, 0)])
