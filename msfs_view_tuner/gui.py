@@ -8,7 +8,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, dome, geometry, updater, usercfg, win32
+from . import __version__, dome, dome_build, geometry, updater, usercfg, win32
 from .simconnect import DomeController
 from .core import AXES, AXIS_LABEL, LIMITS, STEPS, Tuner
 from .webremote import RemoteServer
@@ -268,6 +268,8 @@ class App:
         self.dome_dirty = True
         from .simconnect import setup_log
         self.dome_log = os.path.join(self.tuner.ddir, "dome.log")
+        self.dome_build_log = os.path.join(self.tuner.ddir, "dome-build.log")
+        self.dm_build_result = None
         setup_log(self.dome_log)
         self._start_dome()
         self.seen_dome_req = 0
@@ -956,9 +958,13 @@ class App:
             "buildings, terrain and clouds closer than this hide parts of it. 120 m suits a parked aircraft; "
             "use 300-500 m in the air.").pack(side="left", padx=4)
         ttk.Label(r2, text="m").pack(side="left")
-        tip(ttk.Button(r2, text="Install / update package", command=self._dome_install),
-            "Writes the 'mvt-calibration-dome' package into the Community folder (replacing an older copy). "
-            "The sim only loads new packages at start-up, so restart it afterwards.").pack(side="left", padx=12)
+        self.dm_install_btn = tip(ttk.Button(r2, text="Install / update package", command=self._dome_install),
+                                  "Builds the 'mvt-calibration-dome' package with the MSFS SDK's package tool and "
+                                  "installs it into the Community folder (replacing an older copy). The sim only "
+                                  "loads new packages at start-up, so restart it afterwards.")
+        self.dm_install_btn.pack(side="left", padx=12)
+        tip(ttk.Button(r2, text="Open build log", command=self._open_build_log),
+            "Shows the output of the last package build.").pack(side="left")
         self.dm_pkg = ttk.Label(p, foreground="#555")
         self.dm_pkg.pack(anchor="w", pady=(6, 0))
 
@@ -1054,6 +1060,12 @@ class App:
         self.dome_ctl = DomeController(self.settings["dome"], on_change=lambda: setattr(self, "dome_dirty", True))
         self.dome_ctl.start()
 
+    def _open_build_log(self):
+        if os.path.isfile(self.dome_build_log) and hasattr(os, "startfile"):
+            os.startfile(self.dome_build_log)
+        else:
+            messagebox.showinfo("Calibration dome", f"No build log yet. It will be written to:\n{self.dome_build_log}")
+
     def _open_dome_log(self):
         if os.path.isfile(self.dome_log) and hasattr(os, "startfile"):
             os.startfile(self.dome_log)
@@ -1080,12 +1092,40 @@ class App:
         self.settings["dome"]["community"] = comm
         self.settings["dome"]["radius"] = radius
         self._save_settings()
-        try:
-            info = dome.build_package(os.path.join(comm, dome.PACKAGE_NAME), radius)
-        except OSError as e:
-            messagebox.showerror("Calibration dome", f"Couldn't write the package: {e}")
+        tool = dome_build.find_package_tool([self.dome_ctl.dll_path, self.settings["dome"].get("simconnect_dll")])
+        if not tool:
+            try:
+                info = dome.build_package(os.path.join(comm, dome.PACKAGE_NAME), radius)
+            except OSError as e:
+                messagebox.showerror("Calibration dome", f"Couldn't write the package: {e}")
+                return
+            self.dm_pkg.config(text=f"Installed an uncompiled package ({info}). The sim creates these objects but "
+                                    "doesn't draw them: install the MSFS 2024 SDK so the tool can compile it.")
             return
-        self.dm_pkg.config(text=f"Installed ({info}). Restart the sim so it loads the package.")
+        if getattr(self, "dm_building", False):
+            return
+        self.dm_building = True
+        self.dm_pkg.config(text="Compiling with the MSFS SDK package tool - this can take a few minutes…")
+        self.dm_install_btn.state(["disabled"])
+
+        def work():
+            build_dir = os.path.join(self.tuner.ddir, "dome-build")
+            try:
+                project = dome_build.build_sources(build_dir, radius)
+                ok, out_pkg, log = dome_build.compile_package(tool, project)
+                with open(self.dome_build_log, "w", encoding="utf-8") as f:
+                    f.write(f"tool: {tool}\nproject: {project}\n\n{log}")
+                if ok:
+                    dest, n = dome_build.install_compiled(out_pkg, comm)
+                    msg = (True, f"Compiled and installed ({n} files in {dest}). Restart the sim so it loads the "
+                                 "new package, then try Test marker.")
+                else:
+                    msg = (False, "The SDK package tool reported a problem - press 'Open build log'. If the sim is "
+                                  "running, close it and try again.")
+            except Exception as e:  # report anything, keep the GUI alive
+                msg = (False, f"Build failed: {type(e).__name__}: {e}")
+            self.dm_build_result = msg
+        threading.Thread(target=work, daemon=True).start()
 
     def _dome_pick_dll(self):
         p = filedialog.askopenfilename(title="Find SimConnect.dll", filetypes=[("SimConnect.dll", "SimConnect.dll")])
@@ -1126,7 +1166,7 @@ class App:
         if not self.dm_comm.get().strip():
             self.dm_comm.set(self._guess_community() or "")
         comm = self.dm_comm.get().strip()
-        if not self.dm_pkg.cget("text").startswith("Installed ("):
+        if not self.dm_pkg.cget("text").startswith(("Installed", "Compil", "The SDK", "Build failed")):
             self.dm_pkg.config(text="Package installed in this Community folder." if dome.is_installed(comm)
                                else "Package not installed yet.")
         lines = [f"Status: {c.status}",
@@ -1382,6 +1422,14 @@ class App:
                 self.dome_ctl.toggle()
                 self.dome_dirty = True
             self.dome_ctl.check_pending()
+            if self.dm_build_result:
+                ok, text = self.dm_build_result
+                self.dm_build_result = None
+                self.dm_building = False
+                self.dm_install_btn.state(["!disabled"])
+                self.dm_pkg.config(text=text)
+                if not ok:
+                    messagebox.showwarning("Calibration dome", text)
             if not self.dome_ctl.is_alive() and self.dome_ctl.status != "SimConnect needs Windows" \
                     and not self.dome_ctl.status.startswith("SimConnect.dll not found"):
                 old = self.dome_ctl.status

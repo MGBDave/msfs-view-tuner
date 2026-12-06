@@ -1,0 +1,72 @@
+import os
+import stat
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from msfs_view_tuner import dome, dome_build  # noqa: E402
+
+
+class SdkProjectTests(unittest.TestCase):
+    def test_project_layout(self):
+        d = tempfile.mkdtemp()
+        project = dome_build.build_sources(os.path.join(d, "proj"), 120)
+        root = ET.parse(project).getroot()
+        self.assertEqual(root.tag, "Project")
+        self.assertEqual(root.get("Version"), "2")
+        pkg_xml = os.path.join(d, "proj", root.find("Packages/Package").text.replace("\\", os.sep))
+        pkg = ET.parse(pkg_xml).getroot()
+        self.assertEqual(pkg.tag, "AssetPackage")
+        self.assertEqual(pkg.get("Name"), dome.PACKAGE_NAME)
+        self.assertEqual(pkg.find("ItemSettings/ContentType").text, "MISC")
+        groups = list(pkg.iter("AssetGroup"))
+        self.assertEqual([g.get("Name") for g in groups], ["MVT_CalDome", "MVT_CalDome_Mirrored", "MVT_TestMarker"])
+        for g in groups:
+            self.assertEqual(g.find("Type").text, "SimObject")
+            asset = os.path.join(d, "proj", g.find("AssetDir").text.replace("\\", os.sep))
+            self.assertTrue(os.path.isfile(os.path.join(asset, "sim.cfg")))
+            self.assertTrue(os.path.isfile(os.path.join(asset, "model", "mvt_caldome.gltf")))
+            self.assertTrue(g.find("OutputDir").text.startswith("SimObjects\\Misc\\"))
+
+    @unittest.skipIf(sys.platform == "win32", "uses a shell script as a stand-in for fspackagetool")
+    def test_compile_and_install_with_fake_tool(self):
+        d = tempfile.mkdtemp()
+        tool = os.path.join(d, "fspackagetool")
+        with open(tool, "w") as f:
+            f.write('#!/bin/sh\nmkdir -p "Packages/mvt-calibration-dome/SimObjects"\n'
+                    'echo "{}" > "Packages/mvt-calibration-dome/layout.json"\n'
+                    'echo "{}" > "Packages/mvt-calibration-dome/manifest.json"\necho "Build succeeded: $1 $2 $3"\n')
+        os.chmod(tool, os.stat(tool).st_mode | stat.S_IEXEC)
+        project = dome_build.build_sources(os.path.join(d, "proj"))
+        ok, out_pkg, log = dome_build.compile_package(tool, project)
+        self.assertTrue(ok, log)
+        self.assertIn("-nopause", log)
+        comm = os.path.join(d, "Community")
+        os.makedirs(os.path.join(comm, dome.PACKAGE_NAME, "old"))
+        dest, n = dome_build.install_compiled(out_pkg, comm)
+        self.assertFalse(os.path.exists(os.path.join(dest, "old")))   # old copy replaced
+        self.assertTrue(os.path.isfile(os.path.join(dest, "layout.json")))
+
+    def test_failed_build_reported(self):
+        d = tempfile.mkdtemp()
+        project = dome_build.build_sources(os.path.join(d, "proj"))
+        ok, _, log = dome_build.compile_package(os.path.join(d, "missing-tool.exe"), project)
+        self.assertFalse(ok)
+        self.assertIn("Couldn't run", log)
+
+    def test_find_tool_from_simconnect_path(self):
+        d = tempfile.mkdtemp()
+        sdk = os.path.join(d, "MSFS 2024 SDK")
+        os.makedirs(os.path.join(sdk, "Tools", "bin"))
+        os.makedirs(os.path.join(sdk, "SimConnect SDK", "lib"))
+        open(os.path.join(sdk, "Tools", "bin", "fspackagetool.exe"), "w").close()
+        dll = os.path.join(sdk, "SimConnect SDK", "lib", "SimConnect.dll")
+        self.assertEqual(dome_build.find_package_tool([dll]),
+                         os.path.join(sdk, "Tools", "bin", "fspackagetool.exe"))
+
+
+if __name__ == "__main__":
+    unittest.main()
