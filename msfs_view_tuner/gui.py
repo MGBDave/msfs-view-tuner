@@ -270,6 +270,7 @@ class App:
         self.dome_log = os.path.join(self.tuner.ddir, "dome.log")
         self.dome_build_log = os.path.join(self.tuner.ddir, "dome-build.log")
         self.dm_build_result = None
+        self.dm_build_progress = None
         setup_log(self.dome_log)
         self._start_dome()
         self.seen_dome_req = 0
@@ -1112,6 +1113,24 @@ class App:
         def work():
             build_dir = os.path.join(self.tuner.ddir, "dome-build")
             try:
+                # the package tool starts its own background copy of MSFS: the sim must be fully closed
+                waited, gone_at = 0, None
+                while waited < 600:
+                    if self.tuner.sim_running():
+                        gone_at = None
+                        self.dm_build_progress = ("Waiting for the sim to close completely before building "
+                                                  f"({waited} s)… The package tool needs to start its own copy.")
+                    elif gone_at is None:
+                        gone_at = waited
+                    elif waited - gone_at >= 5:
+                        break
+                    time.sleep(1)
+                    waited += 1
+                else:
+                    self.dm_build_result = (False, "The sim was still running after 10 minutes - close it and "
+                                                   "press Install / update package again.")
+                    return
+                self.dm_build_progress = "Compiling with the MSFS SDK package tool - this can take a few minutes…"
                 project = dome_build.build_sources(build_dir, radius)
                 ok, out_pkg, log = dome_build.compile_package(tool, project)
                 with open(self.dome_build_log, "w", encoding="utf-8") as f:
@@ -1427,6 +1446,9 @@ class App:
                 self.dome_ctl.toggle()
                 self.dome_dirty = True
             self.dome_ctl.check_pending()
+            if self.dm_build_progress:
+                self.dm_pkg.config(text=self.dm_build_progress)
+                self.dm_build_progress = None
             if self.dm_build_result:
                 ok, text = self.dm_build_result
                 self.dm_build_result = None

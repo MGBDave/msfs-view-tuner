@@ -36,19 +36,34 @@ class SdkProjectTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         tool = os.path.join(d, "fspackagetool")
         with open(tool, "w") as f:
-            f.write('#!/bin/sh\nmkdir -p "Packages/mvt-calibration-dome/SimObjects"\n'
-                    'echo "{}" > "Packages/mvt-calibration-dome/layout.json"\n'
+            # like MSFS 2024's tool: compiled models + manifest, but no layout.json
+            f.write('#!/bin/sh\nfor o in MVT_CalDome MVT_CalDome_Mirrored MVT_TestMarker; do\n'
+                    ' d="Packages/mvt-calibration-dome/SimObjects/Misc/$o/model"; mkdir -p "$d"\n'
+                    ' echo \'{"extensionsUsed":["ASOBO_asset_optimized"]}\' > "$d/mvt_caldome.gltf"\ndone\n'
                     'echo "{}" > "Packages/mvt-calibration-dome/manifest.json"\necho "Build succeeded: $1 $2 $3"\n')
         os.chmod(tool, os.stat(tool).st_mode | stat.S_IEXEC)
         project = dome_build.build_sources(os.path.join(d, "proj"))
         ok, out_pkg, log = dome_build.compile_package(tool, project)
         self.assertTrue(ok, log)
         self.assertIn("-nopause", log)
+        self.assertIn("layout.json generated", log)
+        self.assertTrue(os.path.isfile(os.path.join(out_pkg, "layout.json")))
         comm = os.path.join(d, "Community")
         os.makedirs(os.path.join(comm, dome.PACKAGE_NAME, "old"))
         dest, n = dome_build.install_compiled(out_pkg, comm)
         self.assertFalse(os.path.exists(os.path.join(dest, "old")))   # old copy replaced
         self.assertTrue(os.path.isfile(os.path.join(dest, "layout.json")))
+
+    def test_uncompiled_output_rejected(self):
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "pkg")
+        for o, _, _ in dome_build.SIMOBJECTS:
+            os.makedirs(os.path.join(out, "SimObjects", "Misc", o, "model"))
+            open(os.path.join(out, "SimObjects", "Misc", o, "model", "m.gltf"), "w").write("{}")
+        open(os.path.join(out, "manifest.json"), "w").write("{}")
+        ok, why = dome_build.check_output(out)
+        self.assertFalse(ok)
+        self.assertIn("not compiled", why)
 
     def test_failed_build_reported(self):
         d = tempfile.mkdtemp()

@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape
 
 from . import __version__
 from .dome import (DEFAULT_RADIUS, PACKAGE_NAME, TITLE, TITLE_MARKER, TITLE_MIRRORED, Mesh,
-                   _simobject)
+                   _simobject, write_layout)
 
 SIMOBJECTS = (("MVT_CalDome", TITLE, False), ("MVT_CalDome_Mirrored", TITLE_MIRRORED, True),
               ("MVT_TestMarker", TITLE_MARKER, None))
@@ -121,8 +121,35 @@ def compile_package(tool, project, timeout=900):
                 log += f"\n----- {os.path.relpath(extra, project_dir)} -----\n" + f.read()[-20000:]
         except OSError:
             pass
-    ok = code == 0 and os.path.isfile(os.path.join(out_pkg, "layout.json"))
-    return ok, out_pkg, f"exit code {code}\n{log}"
+    ok, why = check_output(out_pkg)
+    if code != 0:
+        ok, why = False, f"fspackagetool exit code {code}"
+    if ok and not os.path.isfile(os.path.join(out_pkg, "layout.json")):
+        # MSFS 2024's tool doesn't always write layout.json; the sim needs it to load the package
+        write_layout(out_pkg)
+        why += "; layout.json generated"
+    return ok, out_pkg, f"exit code {code}\nresult: {why}\n{log}"
+
+
+def compiled_models(out_pkg):
+    return glob.glob(os.path.join(out_pkg, "SimObjects", "*", "*", "model", "*.gltf"))
+
+
+def check_output(out_pkg):
+    """(ok, reason): the build produced a manifest and SDK-compiled models for every object."""
+    if not os.path.isfile(os.path.join(out_pkg, "manifest.json")):
+        return False, "no manifest.json in the output"
+    models = compiled_models(out_pkg)
+    if len(models) < len(SIMOBJECTS):
+        return False, f"only {len(models)} of {len(SIMOBJECTS)} models in the output"
+    for m in models:
+        try:
+            with open(m, encoding="utf-8", errors="replace") as f:
+                if "ASOBO_asset_optimized" not in f.read():
+                    return False, f"{os.path.relpath(m, out_pkg)} was not compiled"
+        except OSError as e:
+            return False, str(e)
+    return True, f"{len(models)} compiled models"
 
 
 def install_compiled(out_pkg, community_dir):
