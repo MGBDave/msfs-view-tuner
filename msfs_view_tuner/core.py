@@ -46,6 +46,7 @@ class Tuner:
         self.lock = threading.RLock()
         self.views: list[View] = []
         self.hidden: list[View] = []   # in UserCfg.opt but inactive or not present in the running sim
+        self.main_cfg: dict = {}       # main window settings from UserCfg.opt
         self.selected = 0
         self.step_i = STEPS.index(0.1)
         self.version = 0
@@ -95,7 +96,9 @@ class Tuner:
                 label, path, exe, _ = found[0]
             else:
                 label, exe = os.path.basename(os.path.dirname(path)), usercfg.exe_for_path(path)
-            wins = usercfg.load(path)
+            text = usercfg.read_text(path)
+            wins = usercfg.parse(text)
+            self.main_cfg = usercfg.parse_main(text)
             self.cfg_path, self.cfg_label = path, label
             self.exe_names = [exe] + [e for e in ("FlightSimulator2024.exe", "FlightSimulator.exe") if e != exe]
             old = {v.idx: v for v in self.views}

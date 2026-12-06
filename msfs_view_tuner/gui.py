@@ -388,6 +388,7 @@ class App:
             w.destroy()
         self.rows.clear()
         self.headers = {}
+        self._build_main_card()
         if not self.tuner.views:
             ttk.Label(self.views_frame, padding=20, wraplength=700, text=(
                 "No extra render windows found in UserCfg.opt.\n\nIn the sim, add your side views under "
@@ -454,6 +455,96 @@ class App:
                 "The sim keeps settings for render windows you've deleted. They're hidden so hotkeys, Mirror "
                 "and the remote only act on windows that really exist. Press Attach / Rescan after adding a "
                 "window in the sim.").pack(anchor="w")
+
+    def _build_main_card(self):
+        """Read-only reference card for the sim's main window (the centre view)."""
+        lf = tip(ttk.LabelFrame(self.views_frame, text="Main view  (reference - not adjustable)", padding=8),
+                 "The sim's main window, which the side views are aimed relative to. It has no offsets of its "
+                 "own: its direction is the cockpit camera, and its field of view comes from the sim's zoom.")
+        lf.pack(fill="x", padx=6, pady=6)
+        self.main_lbls = {}
+        for r, (k, label, h) in enumerate((
+                ("monitor", "Monitor", "Which display the main window is on, numbered left to right as Windows "
+                                       "arranges them, with the Windows display name."),
+                ("resolution", "Resolution", "Size of the main window in pixels (from the running sim if it's "
+                                             "open, otherwise from UserCfg.opt)."),
+                ("position", "Desktop position", "Top-left corner of the main window on the Windows desktop, "
+                                                 "in pixels. Side views are usually one screen width either side."),
+                ("mode", "Mode", "Full screen, borderless or windowed, as set in the sim's display settings. "
+                                 "The alignment lines and on-screen readout need borderless or windowed."),
+                ("source", "Read from", "Where this information came from."))):
+            tip(ttk.Label(lf, text=label, width=16, foreground="#555"), h).grid(row=r, column=0, sticky="w")
+            v = ttk.Label(lf, text="-")
+            v.grid(row=r, column=1, sticky="w")
+            self.main_lbls[k] = v
+        self._refresh_main_card()
+
+    def _main_info(self):
+        """Best available description of the main window: live from the sim, else UserCfg.opt."""
+        mons = win32.monitors()
+        t = self.tuner
+        found = t.sim_running()
+        if found:
+            custom = [(v.cfg.posx, v.cfg.posy) for v in t.views + t.hidden]
+            wins = win32.process_windows(found[0])
+            # the main window is the sim window that isn't sitting where a render window was put
+            cands = [w for w in wins if not any(abs(w["x"] - x) <= 16 and abs(w["y"] - y) <= 40 for x, y in custom)]
+            cands.sort(key=lambda w: ("flight simulator" not in (w["title"] or "").lower(), -w["w"] * w["h"]))
+            if cands:
+                w = cands[0]
+                return {"x": w["x"], "y": w["y"], "w": w["w"], "h": w["h"], "source": "running sim window"}, mons
+        c = t.main_cfg
+        res = c.get("Resolution") or c.get("FullScreenResolution") or ""
+        info = {"source": "UserCfg.opt (sim not running)", "res_text": res or "not in UserCfg.opt",
+                "cfg_monitor": c.get("Monitor")}
+        try:
+            info.update(x=int(float(c["PosX"])), y=int(float(c["PosY"])))
+        except (KeyError, ValueError):
+            pass
+        if res and "x" in res:
+            try:
+                info["w"], info["h"] = (int(n) for n in res.lower().split("x")[:2])
+            except ValueError:
+                pass
+        return info, mons
+
+    def _monitor_text(self, x, y, w, h, mons):
+        m = win32.monitor_at(x + w // 2, y + h // 2, mons) if w and h else win32.monitor_at(x + 10, y + 10, mons)
+        if not m:
+            return "-"
+        n = mons.index(m) + 1
+        return (f"{n} of {len(mons)}  ({m['name']}{', primary' if m['primary'] else ''}, "
+                f"{m['w']}x{m['h']})")
+
+    def _refresh_main_card(self):
+        if not getattr(self, "main_lbls", None):
+            return
+        try:
+            if not self.main_lbls["source"].winfo_exists():
+                return
+        except tk.TclError:
+            return
+        info, mons = self._main_info()
+        c = self.tuner.main_cfg
+        L = self.main_lbls
+        if "x" in info:
+            L["monitor"].config(text=self._monitor_text(info["x"], info["y"], info.get("w", 0), info.get("h", 0), mons))
+            L["position"].config(text=f"{info['x']}, {info['y']}")
+        else:
+            L["monitor"].config(text=f"monitor {info['cfg_monitor']} (from UserCfg.opt)" if info.get("cfg_monitor")
+                                else "unknown until the sim is running")
+            L["position"].config(text="-")
+        L["resolution"].config(text=f"{info['w']} x {info['h']}" if "w" in info else info.get("res_text", "-"))
+        if c.get("FullscreenBorderless") in ("1", "true", "True"):
+            mode = "Borderless full screen"
+        elif c.get("Windowed") in ("1", "true", "True"):
+            mode = "Windowed"
+        elif c.get("Windowed") in ("0", "false", "False"):
+            mode = "Full screen"
+        else:
+            mode = "-"
+        L["mode"].config(text=mode)
+        L["source"].config(text=info["source"])
 
     def _entry_set(self, idx, axis, sv):
         try:
@@ -1113,6 +1204,7 @@ class App:
             if now - self.last_alive_check > 2:
                 self.last_alive_check = now
                 t.check_alive()
+                self._refresh_main_card()
                 if not self.win_list and now - self.last_win_refresh > 5:
                     self.last_win_refresh = now
                     self._refresh_windows()
@@ -1183,7 +1275,11 @@ class App:
                     sv.set(f"{val:.3f}")
             h = self.headers.get(v.idx)
             if h:
-                h.config(text=f"WindowCustom{v.idx}  •  monitor {v.cfg.monitor}  •  at {v.cfg.posx},{v.cfg.posy}  •  "
+                mon = self._monitor_text(v.cfg.posx, v.cfg.posy, 0, 0, self.mons or win32.monitors())
+                mon = (f"{mon.split('  (')[0]} ({mon.split('  (')[1].split(',')[0].rstrip(')')})"
+                       if "  (" in mon else f"{v.cfg.monitor} (per UserCfg.opt)")
+                h.config(text=f"WindowCustom{v.idx}  •  monitor {mon}  •  "
+                              f"at {v.cfg.posx},{v.cfg.posy}  •  "
                               f"{v.cfg.resolution}  •  " + ("LIVE" if v.linked else "not linked")
                               + ("" if v.cfg.active else "  •  inactive"),
                          foreground="#1e7b34" if v.linked else "#a33")

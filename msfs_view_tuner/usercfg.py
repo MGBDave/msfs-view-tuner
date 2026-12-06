@@ -128,6 +128,30 @@ def parse(text: str) -> list:
     return [wins[k] for k in sorted(wins)]
 
 
+_MAIN_KEYS = ("Monitor", "Resolution", "FullScreenResolution", "Windowed", "FullscreenBorderless",
+              "PosX", "PosY", "SizeX", "SizeY")
+_PLAIN = re.compile(r"^\s*(\w+)[ \t]+(.*?)\s*$")
+
+
+def parse_main(text: str) -> dict:
+    """Main-window display settings from the {Video section (lines without a WindowCustomN prefix)."""
+    out, in_video = {}, False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("{"):
+            in_video = s[1:].strip().lower() == "video"
+            continue
+        if s.startswith("}"):
+            in_video = False
+            continue
+        if not in_video or s.startswith("WindowCustom"):
+            continue
+        m = _PLAIN.match(line)
+        if m and m.group(1) in _MAIN_KEYS:
+            out[m.group(1)] = m.group(2).strip('"')
+    return out
+
+
 def load(path: str) -> list:
     return parse(read_text(path))
 

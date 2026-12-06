@@ -83,6 +83,14 @@ class UserCfgTests(unittest.TestCase):
         self.assertAlmostEqual(wins[0].triple[1], 91.4, places=4)
         self.assertEqual(wins[0].monitor, "2")
 
+    def test_parse_main(self):
+        text = ("{Graphics\r\n\tResolution 1x1\r\n}\r\n{Video\r\n\tMonitor 1\r\n\tResolution 3840x2160\r\n"
+                "\tFullscreenBorderless 1\r\n" + CFG.split("{Video\r\n")[1])
+        m = usercfg.parse_main(text)
+        self.assertEqual(m["Resolution"], "3840x2160")      # from {Video, not {Graphics
+        self.assertEqual(m["Monitor"], "1")
+        self.assertNotIn("PosX", m)                          # WindowCustom lines are not the main window
+
     def test_replace_keeps_layout(self):
         new, written = usercfg.replace_rotations(CFG, {0: (1, 90.25, 0), 1: (0, -90.25, 0)})
         self.assertEqual(written, {0, 1})
